@@ -32,7 +32,13 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 from updraft_host.overlay import winapi
-from updraft_host.overlay.window import WindowClass, attach, find_unexcluded_windows, verify
+from updraft_host.overlay.window import (
+    ProcessWindowAudit,
+    WindowClass,
+    attach,
+    find_unexcluded_windows,
+    verify,
+)
 
 MAGENTA = (255, 0, 255)
 YELLOW = (255, 255, 0)
@@ -102,6 +108,21 @@ def static_checks(app: QApplication) -> dict[str, Any]:
         winapi.exclude_from_capture = real_exclude
     out["bypass"] = {"visible_after": visible, "host_told": bool(told), "qt_visible": widget.isVisible()}
     widget.deleteLater()
+
+    # Process audit: a plain top-level window that never went through attach() (think tooltip or menu) is
+    # excluded from capture as soon as it is shown.
+    audit = ProcessWindowAudit(app, reasons.append)
+    plain = _Block(CYAN)
+    plain.move(-3000, -3000)
+    plain.show()
+    _pump(app, 0.3)
+    out["audit"] = {
+        "new_toplevel_excluded": winapi.is_excluded_from_capture(int(plain.winId())),
+        "count": audit.excluded_count,
+    }
+    plain.hide()
+    app.removeEventFilter(audit)
+    plain.deleteLater()
 
     # Focus: only when the host says no agent action can run, and it revokes itself on hide.
     bar = _Block(MAGENTA)
@@ -267,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             and static["bypass"]["visible_after"] is False
             and static["bypass"]["host_told"]
             and all(static["focus"].values())
+            and static["audit"]["new_toplevel_excluded"]
         )
         if args.capture:
             result["capture"] = capture_check(app)

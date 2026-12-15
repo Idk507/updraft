@@ -38,6 +38,7 @@ from updraft_host.overlay import winapi as w
 _PASSIVE_BITS = w.WS_EX_TRANSPARENT | w.WS_EX_NOACTIVATE | w.WS_EX_TOOLWINDOW | w.WS_EX_LAYERED
 _INTERACTIVE_BITS = w.WS_EX_NOACTIVATE | w.WS_EX_TOOLWINDOW
 
+MAX_CHECK_PASSES = 3
 WATCHDOG_MS = 1000
 ACTIVATION_TIMEOUT_MS = 30_000
 
@@ -103,9 +104,8 @@ def verify(widget: QWidget, cls: WindowClass, *, activation_allowed: bool = Fals
 
 def find_unexcluded_windows() -> list[str]:
     """Audit: every visible top-level window of THIS process that is not capture-excluded. Qt opens its own
-    top-level windows (tooltips, menus, combo and completer popups) that never go through ``attach``;
-    call this
-    after the UI is built and treat anything it returns as an INV-11 bug."""
+    top-level windows (tooltips, menus, combo and completer popups) that never go through ``attach``.
+    Call this after the UI is built and treat anything it returns as an INV-11 bug."""
     out: list[str] = []
     app = QApplication.instance()
     if app is None:
@@ -116,6 +116,43 @@ def find_unexcluded_windows() -> list[str]:
         if not w.is_excluded_from_capture(int(top.internalWinId())):
             out.append(f"{type(top).__name__}({top.objectName() or top.windowTitle() or '?'})")
     return out
+
+
+class ProcessWindowAudit(QObject):
+    """App-wide safety net: every top-level QWidget window this process shows later (tooltips, menus, combo
+    and completer popups, dialogs) is excluded from capture as it appears. If that fails the window is hidden
+    and ``on_blocked`` (non-blocking, it must pause the session) is told. Install once at startup.
+
+    Limits: a popup is already on screen when its Show event arrives, so it can be visible to capture for
+    that one event-loop turn; windows that are bare QWindows rather than widgets (drag pixmaps, IME, native
+    dialogs) are not covered. Prefer not opening popups from overlay chrome at all."""
+
+    def __init__(self, app: QApplication, on_blocked: Callable[[str], None]) -> None:
+        super().__init__(app)
+        self._on_blocked = on_blocked
+        self.excluded_count = 0
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() != QEvent.Type.Show or not isinstance(obj, QWidget) or not obj.isWindow():
+            return False
+        handle = int(obj.internalWinId())
+        if not handle or w.is_excluded_from_capture(handle):
+            return False
+        try:
+            w.exclude_from_capture(handle)
+            self.excluded_count += 1
+        except w.OverlayError as exc:
+            obj.hide()
+            try:
+                w.hide_window(handle)
+            except w.OverlayError:
+                pass
+            try:
+                self._on_blocked(f"top-level window could not be excluded from capture: {exc}")
+            except Exception:
+                w.set_pause_event()
+        return False
 
 
 class OverlayGuard(QObject):
@@ -134,6 +171,10 @@ class OverlayGuard(QObject):
         self.widget = widget
         self.cls = cls
         self.last_block_error: Exception | None = None
+        self.paused_by_fallback = (
+            False  # True if on_blocked failed and we signalled the pause event ourselves
+        )
+        self._blocking = False
         self._on_blocked = on_blocked
         self._can_take_focus = can_take_focus
         self._activation_allowed = False
@@ -174,17 +215,29 @@ class OverlayGuard(QObject):
             raise w.OverlayError("; ".join(problems))
 
     def _block(self, reason: str) -> None:
-        """Fail closed. Tell the host FIRST (so it can pause the session), then hide by every route."""
+        """Fail closed, once. Hide first (a window that is no longer capture-excluded must not stay up while
+        host code runs), then tell the host so it pauses the session (INV-2/INV-3: the Stop button just went
+        away). ``on_blocked`` must be non-blocking (set an event, no I/O). If it raises, pause directly."""
+        if self._blocking:
+            return
+        self._blocking = True
         try:
-            self._on_blocked(reason)
-        except Exception as exc:  # the hide below must happen even if the host callback is broken
-            self.last_block_error = exc
-        self._force_hide()
-        # If this ran inside Qt's own show routine, Qt maps the native window AFTER we returned and believes
-        # it is hidden, so a plain widget.hide() later would do nothing. Hide it at the Win32 level again.
-        QTimer.singleShot(0, self._force_hide)
-        QTimer.singleShot(50, self._force_hide)
-        self.blocked.emit(reason)
+            self._activation_allowed = False
+            self._revoke.stop()
+            self._force_hide()
+            # If this ran inside Qt's own show routine, Qt maps the native window AFTER we returned and
+            # believes it is hidden, so a plain widget.hide() later would do nothing. Hide it at the Win32
+            # level again.
+            QTimer.singleShot(0, self._force_hide)
+            QTimer.singleShot(50, self._force_hide)
+            try:
+                self._on_blocked(reason)
+            except Exception as exc:
+                self.last_block_error = exc
+                self.paused_by_fallback = w.set_pause_event()
+            self.blocked.emit(reason)
+        finally:
+            self._blocking = False
 
     def _force_hide(self) -> None:
         try:
@@ -204,9 +257,15 @@ class OverlayGuard(QObject):
         self._checking = True
         try:
             problems = self._check_once()
+            passes = 1
             while self._dirty and not problems:
+                if passes >= MAX_CHECK_PASSES:  # something keeps changing the window: stop trusting it
+                    problems = ["window state keeps changing"]
+                    self._block("; ".join(problems))
+                    break
                 self._dirty = False
                 problems = self._check_once()
+                passes += 1
             self._dirty = False
             return problems
         finally:
@@ -260,6 +319,10 @@ class OverlayGuard(QObject):
         self._watchdog.stop()
 
     def _on_watchdog(self) -> None:
+        # If the session resumed while the bar still held keyboard focus, take it back: agent keystrokes
+        # must never land in Updraft's own text field and be mistaken for user instructions (INV-7).
+        if self._activation_allowed and not (self._can_take_focus is not None and self._can_take_focus()):
+            self._revoke_activation()
         if self.widget.isVisible():
             self.reverify()
 
@@ -270,7 +333,8 @@ class OverlayGuard(QObject):
         self.widget.show()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is not self.widget:
+        widget = self.__dict__.get("widget")  # absent during Python teardown; Qt may still call us
+        if widget is None or obj is not widget:
             return False
         kind = event.type()
         if kind in (QEvent.Type.WinIdChange, QEvent.Type.Show):

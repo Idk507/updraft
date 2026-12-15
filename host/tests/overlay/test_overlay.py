@@ -215,12 +215,15 @@ def test_inv11_guard_repairs_a_recreated_window(app: QApplication, world: _World
     assert world.style & winapi.WS_EX_TRANSPARENT and world.style & winapi.WS_EX_TOPMOST
 
 
-def test_inv2_guard_tells_the_host_before_it_hides_and_reports_why(app: QApplication, world: _World) -> None:
+def test_inv2_guard_hides_first_then_tells_the_host_once_and_reports_why(
+    app: QApplication, world: _World
+) -> None:
     order: list[str] = []
     widget = QWidget()
 
     def on_blocked(reason: str) -> None:
-        order.append(f"host_told(visible={widget.isVisible()})")  # must run while still visible
+        # A window that lost its capture exclusion must not stay up while host code runs.
+        order.append(f"host_told(visible={widget.isVisible()})")
 
     guard = win.attach(widget, win.WindowClass.INTERACTIVE, on_blocked=on_blocked)
     signalled: list[str] = []
@@ -229,7 +232,7 @@ def test_inv2_guard_tells_the_host_before_it_hides_and_reports_why(app: QApplica
     world.affinity = winapi.WDA_NONE
     world.exclude_fails = True
     assert guard.reverify() != []
-    assert order == ["host_told(visible=True)"]  # the session can be paused before Stop disappears
+    assert order == ["host_told(visible=False)"]  # exactly once, after the hide
     assert not widget.isVisible()
     assert signalled and "not excluded" in signalled[0]
 
@@ -341,6 +344,129 @@ def test_inv11_offscreen_window_without_a_real_handle_fails_closed(app: QApplica
         win.attach(QWidget(), win.WindowClass.PASSIVE, on_blocked=lambda r: None)
 
 
+@windows_only
+def test_inv2_broken_callback_still_pauses(
+    app: QApplication, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the host callback itself fails, the guard signals the guard process's pause event directly, so a
+    hidden Stop button never leaves the agent running."""
+    name = f"Local\\UpdraftPauseTest{os.getpid()}"
+    monkeypatch.setattr(winapi, "PAUSE_EVENT_NAME", name)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    event = kernel32.CreateEventW(None, True, False, name)  # manual-reset, like the real one
+    assert event
+
+    def boom(reason: str) -> None:
+        raise RuntimeError("host callback failed")
+
+    try:
+        guard = win.attach(QWidget(), win.WindowClass.INTERACTIVE, on_blocked=boom)
+        assert kernel32.WaitForSingleObject(event, 0) != 0  # not paused yet (0 == signalled)
+        world.affinity = winapi.WDA_NONE
+        world.exclude_fails = True
+        guard.reverify()
+        assert kernel32.WaitForSingleObject(event, 0) == 0  # paused
+        assert guard.paused_by_fallback
+    finally:
+        kernel32.CloseHandle(event)
+
+
+@windows_only
+def test_inv2_pause_fallback_returns_false_when_no_guard_event_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(winapi, "PAUSE_EVENT_NAME", f"Local\\UpdraftNoSuchEvent{os.getpid()}")
+    assert winapi.set_pause_event() is False  # never creates an event, only signals the guard's
+
+
+def test_inv11_blocking_runs_once_even_when_hiding_triggers_a_revoke(
+    app: QApplication, world: _World
+) -> None:
+    told: list[str] = []
+    bar, guard = _attach(win.WindowClass.INTERACTIVE, told, can_take_focus=lambda: True)
+    guard.allow_activation(True)
+    bar.show()
+    world.affinity = winapi.WDA_NONE
+    world.exclude_fails = True
+    guard.reverify()
+    app.processEvents()
+    assert len(told) == 1  # the Hide event caused by blocking must not block again
+    assert not guard.activation_allowed
+
+
+def test_inv7_focus_is_revoked_when_the_host_resumes_the_agent(app: QApplication, world: _World) -> None:
+    idle = {"value": True}
+    _, guard = _attach(win.WindowClass.INTERACTIVE, can_take_focus=lambda: idle["value"])
+    guard.allow_activation(True)
+    idle["value"] = False  # the session resumed while the bar still had focus
+    guard._watchdog.timeout.emit()
+    assert not guard.activation_allowed
+    assert world.style & winapi.WS_EX_NOACTIVATE
+
+
+def test_inv7_focus_is_revoked_on_deactivate_and_after_the_timeout(app: QApplication, world: _World) -> None:
+    from PySide6.QtCore import QEvent
+
+    bar, guard = _attach(win.WindowClass.INTERACTIVE, can_take_focus=lambda: True)
+    guard.allow_activation(True)
+    QApplication.sendEvent(bar, QEvent(QEvent.Type.WindowDeactivate))
+    assert not guard.activation_allowed
+    guard.allow_activation(True)
+    guard._revoke.timeout.emit()  # what the 30 s timer does
+    assert not guard.activation_allowed
+    assert world.style & winapi.WS_EX_NOACTIVATE
+
+
+def test_inv11_watchdog_repairs_a_visible_window(app: QApplication, world: _World) -> None:
+    widget, guard = _attach(win.WindowClass.PASSIVE)
+    widget.show()
+    world.affinity = winapi.WDA_NONE
+    guard._watchdog.timeout.emit()
+    assert world.affinity == winapi.WDA_EXCLUDEFROMCAPTURE
+
+
+def test_inv11_a_window_that_keeps_changing_is_blocked_after_three_passes(
+    app: QApplication, world: _World
+) -> None:
+    told: list[str] = []
+    widget, guard = _attach(win.WindowClass.PASSIVE, told)
+    real = guard._check_once
+
+    def churn() -> list[str]:
+        guard.reverify()  # something changes the window during every check
+        return real()
+
+    guard._check_once = churn  # type: ignore[method-assign]
+    widget.show()
+    guard.reverify()
+    assert told and "keeps changing" in told[0]
+    assert not widget.isVisible()
+
+
+def test_inv11_process_audit_blocks_and_pauses_when_a_popup_cannot_be_excluded(
+    app: QApplication, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[str] = []
+    audit = win.ProcessWindowAudit(app, told.append)
+    popup = QWidget()
+    monkeypatch.setattr(winapi, "is_excluded_from_capture", lambda h: False)
+
+    def refuse(h: int) -> None:
+        raise winapi.OverlayError("simulated")
+
+    monkeypatch.setattr(winapi, "exclude_from_capture", refuse)
+    popup.show()
+    app.processEvents()
+    app.removeEventFilter(audit)
+    assert told and "could not be excluded" in told[0]
+    assert not popup.isVisible()
+
+
 # ---- real windows in a subprocess ----------------------------------------------------------------------
 
 
@@ -369,6 +495,11 @@ def test_inv11_direct_show_of_a_broken_window_never_stays_visible() -> None:
     bypass = _selftest()["static"]["bypass"]
     assert bypass["visible_after"] is False
     assert bypass["host_told"] is True
+
+
+@windows_only
+def test_inv11_real_window_shown_without_attach_is_excluded_by_the_process_audit() -> None:
+    assert _selftest()["static"]["audit"]["new_toplevel_excluded"] is True
 
 
 @windows_only

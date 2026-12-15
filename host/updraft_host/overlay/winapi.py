@@ -117,6 +117,31 @@ def _check_hwnd(user32: ctypes.WinDLL, hwnd: int, *, own: bool = True) -> wintyp
     return wintypes.HWND(hwnd)
 
 
+PAUSE_EVENT_NAME = "Local\\UpdraftPause"  # the guard process creates it; docs/ARCHITECTURE.md
+EVENT_MODIFY_STATE = 0x0002
+
+
+def set_pause_event() -> bool:
+    """Last-resort pause: signal the guard's named pause event directly. Only ever moves toward SAFE (the
+    host executor refuses all input while it is set, INV-2). Opens an existing event, never creates one, and
+    does no I/O, so it is safe to call from a failure path. Returns False if it could not be signalled."""
+    if sys.platform != "win32":
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.OpenEventW.restype = wintypes.HANDLE
+    kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    kernel32.SetEvent.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, PAUSE_EVENT_NAME)
+    if not handle:
+        return False
+    try:
+        return bool(kernel32.SetEvent(handle))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def is_window_visible(hwnd: int) -> bool:
     user32 = _lib()
     return bool(hwnd) and bool(user32.IsWindow(hwnd)) and bool(user32.IsWindowVisible(wintypes.HWND(hwnd)))
