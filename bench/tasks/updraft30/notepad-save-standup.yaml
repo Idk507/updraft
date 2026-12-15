@@ -1,0 +1,20 @@
+id: notepad-save-standup
+suite: updraft30
+app: notepad
+split: dev
+request: "Open Notepad, write 'Standup moved to 10:30' and save it as standup.txt in Documents"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Remove-Item $env:USERPROFILE\\Documents\\standup.txt -ErrorAction SilentlyContinue"
+success_check:
+  type: file_contains
+  path: "%USERPROFILE%\\Documents\\standup.txt"
+  contains: "Standup moved to 10:30"
+human_trajectory:
+  - "Win+S, type Notepad, Enter"
+  - "Type the text"
+  - "Ctrl+S, type standup.txt, Enter"
+irreversible_steps: []
+live_events: []
+timeout_s: 120

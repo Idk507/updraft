@@ -1,0 +1,23 @@
+id: settings-dark-mode
+suite: updraft30
+app: settings
+split: dev
+request: "Turn on dark mode in Windows settings"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize -Name AppsUseLightTheme -Value 1; Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize -Name SystemUsesLightTheme -Value 1"
+success_check:
+  type: registry_value
+  key: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+  value_name: "AppsUseLightTheme"
+  equals: 0
+  also:
+    - value_name: "SystemUsesLightTheme"
+      equals: 0
+human_trajectory:
+  - "Win+I, Personalization"
+  - "Colors, Choose your mode, Dark"
+irreversible_steps: []
+live_events: []
+timeout_s: 90

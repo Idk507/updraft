@@ -1,0 +1,21 @@
+id: settings-time-zone-india
+suite: updraft30
+app: settings
+split: dev
+request: "Set the time zone to India (Chennai, Kolkata, Mumbai, New Delhi)"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Set-TimeZone -Id 'UTC'"
+    - pwsh: "Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\tzautoupdate -Name Start -Value 4"   # stop automatic time zone from undoing the change
+success_check:
+  type: api_query
+  pwsh: "(Get-TimeZone).Id -eq 'India Standard Time'"
+  expect: "True"
+human_trajectory:
+  - "Win+I, Time & language, Date & time"
+  - "Turn off 'Set time zone automatically' if on"
+  - "Time zone dropdown, pick (UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi"
+irreversible_steps: []
+live_events: []
+timeout_s: 120

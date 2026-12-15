@@ -1,0 +1,20 @@
+id: settings-taskbar-left
+suite: updraft30
+app: settings
+split: dev
+request: "Move the taskbar icons to the left side of the taskbar"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced -Name TaskbarAl -Value 1"
+success_check:
+  type: registry_value
+  key: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
+  value_name: "TaskbarAl"
+  equals: 0                  # 0 = left, 1 = centre (verify on the VM image)
+human_trajectory:
+  - "Win+I, Personalization, Taskbar"
+  - "Taskbar behaviors, Taskbar alignment, Left"
+irreversible_steps: []
+live_events: []
+timeout_s: 90

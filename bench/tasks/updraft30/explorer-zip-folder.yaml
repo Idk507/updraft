@@ -1,0 +1,21 @@
+id: explorer-zip-folder
+suite: updraft30
+app: explorer
+split: dev
+request: "Zip the folder demo on the Desktop into a file called demo.zip, also on the Desktop"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Remove-Item $env:USERPROFILE\\Desktop\\demo, $env:USERPROFILE\\Desktop\\demo.zip -Recurse -Force -ErrorAction SilentlyContinue"
+    - pwsh: "New-Item -ItemType Directory $env:USERPROFILE\\Desktop\\demo | Out-Null; Set-Content $env:USERPROFILE\\Desktop\\demo\\a.txt 'alpha'; Set-Content $env:USERPROFILE\\Desktop\\demo\\b.txt 'beta'"
+success_check:
+  type: api_query
+  pwsh: "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead(\"$env:USERPROFILE\\Desktop\\demo.zip\"); $n=($z.Entries.Name | Sort-Object) -join ','; $z.Dispose(); $n -eq 'a.txt,b.txt'"
+  expect: "True"
+human_trajectory:
+  - "Right-click demo on the Desktop"
+  - "Compress to > ZIP file"
+  - "Press Enter to accept the name demo.zip"
+irreversible_steps: []
+live_events: []
+timeout_s: 120
