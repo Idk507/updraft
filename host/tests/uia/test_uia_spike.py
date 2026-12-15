@@ -161,7 +161,9 @@ def test_report_is_plain_data() -> None:
 )
 def test_fixture_app_is_at_least_90_percent_resolvable_by_name() -> None:
     host = Path(__file__).resolve().parents[2]
-    proc = subprocess.Popen([sys.executable, str(host / "fixture" / "app.py")])  # noqa: S603
+    # Other test modules set QT_QPA_PLATFORM=offscreen for themselves; this test needs a real window.
+    env = {**os.environ, "QT_QPA_PLATFORM": "windows"}
+    proc = subprocess.Popen([sys.executable, str(host / "fixture" / "app.py")], env=env)  # noqa: S603
     try:
         deadline = time.monotonic() + 20
         code = 1
