@@ -121,8 +121,22 @@ def static_checks(app: QApplication) -> dict[str, Any]:
         "count": audit.excluded_count,
     }
     plain.hide()
-    app.removeEventFilter(audit)
     plain.deleteLater()
+    # And when exclusion is impossible, the popup must not stay visible at the Win32 level.
+    stuck = _Block(CYAN)
+    stuck.move(-3000, -3000)
+    stuck_told: list[str] = []
+    audit._on_blocked = stuck_told.append
+    winapi.exclude_from_capture = broken  # type: ignore[assignment]
+    try:
+        stuck.show()
+        _pump(app, 0.4)
+        stuck_visible = winapi.is_window_visible(int(stuck.winId()))
+    finally:
+        winapi.exclude_from_capture = real_exclude
+    out["audit"]["fail_closed"] = stuck_visible is False and bool(stuck_told)
+    stuck.deleteLater()
+    app.removeEventFilter(audit)
 
     # Focus: only when the host says no agent action can run, and it revokes itself on hide.
     bar = _Block(MAGENTA)
@@ -289,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             and static["bypass"]["host_told"]
             and all(static["focus"].values())
             and static["audit"]["new_toplevel_excluded"]
+            and static["audit"]["fail_closed"]
         )
         if args.capture:
             result["capture"] = capture_check(app)

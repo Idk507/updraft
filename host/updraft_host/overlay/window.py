@@ -130,6 +130,7 @@ class ProcessWindowAudit(QObject):
     def __init__(self, app: QApplication, on_blocked: Callable[[str], None]) -> None:
         super().__init__(app)
         self._on_blocked = on_blocked
+        self._blocking = False
         self.excluded_count = 0
         app.installEventFilter(self)
 
@@ -143,16 +144,29 @@ class ProcessWindowAudit(QObject):
             w.exclude_from_capture(handle)
             self.excluded_count += 1
         except w.OverlayError as exc:
-            obj.hide()
-            try:
-                w.hide_window(handle)
-            except w.OverlayError:
-                pass
-            try:
-                self._on_blocked(f"top-level window could not be excluded from capture: {exc}")
-            except Exception:
-                w.set_pause_event()
+            self._hide(obj, handle)
+            # We are inside Qt's show routine: it maps the native window after we return and believes it is
+            # hidden, so hide again at the Win32 level on the next loop turns (same as OverlayGuard._block).
+            QTimer.singleShot(0, lambda: self._hide(obj, handle))
+            QTimer.singleShot(50, lambda: self._hide(obj, handle))
+            if not self._blocking:
+                self._blocking = True
+                try:
+                    self._on_blocked(f"top-level window could not be excluded from capture: {exc}")
+                except Exception:
+                    w.set_pause_event()
+                finally:
+                    self._blocking = False
         return False
+
+    @staticmethod
+    def _hide(widget: QWidget, handle: int) -> None:
+        try:
+            widget.hide()
+            if w.is_window_visible(handle):
+                w.hide_window(handle)
+        except (RuntimeError, w.OverlayError):
+            pass  # the widget or its window is already gone
 
 
 class OverlayGuard(QObject):
@@ -289,7 +303,7 @@ class OverlayGuard(QObject):
         state is verified; a failure to go back to non-activating blocks the window."""
         if self.cls is not WindowClass.INTERACTIVE:
             raise w.OverlayError("only interactive windows can take focus")
-        if allowed and not (self._can_take_focus is not None and self._can_take_focus()):
+        if allowed and not self._focus_permitted():
             raise w.OverlayError("focus is not allowed while the agent may act")
         try:
             self._apply(activation_allowed=allowed)
@@ -321,10 +335,21 @@ class OverlayGuard(QObject):
     def _on_watchdog(self) -> None:
         # If the session resumed while the bar still held keyboard focus, take it back: agent keystrokes
         # must never land in Updraft's own text field and be mistaken for user instructions (INV-7).
-        if self._activation_allowed and not (self._can_take_focus is not None and self._can_take_focus()):
-            self._revoke_activation()
-        if self.widget.isVisible():
-            self.reverify()
+        try:
+            if self._activation_allowed and not self._focus_permitted():
+                self._revoke_activation()
+        finally:  # a broken host predicate must never stop the exclusion check below
+            if self.widget.isVisible():
+                self.reverify()
+
+    def _focus_permitted(self) -> bool:
+        """The host's answer, with any failure of the predicate counted as 'no'."""
+        if self._can_take_focus is None:
+            return False
+        try:
+            return bool(self._can_take_focus())
+        except Exception:
+            return False
 
     def show(self) -> None:
         """Show without activating. Re-verifies first, so a drifted window is repaired or stays hidden."""

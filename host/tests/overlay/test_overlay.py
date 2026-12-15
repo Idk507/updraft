@@ -503,6 +503,32 @@ def test_inv11_real_window_shown_without_attach_is_excluded_by_the_process_audit
 
 
 @windows_only
+def test_inv11_process_audit_popup_that_cannot_be_excluded_is_not_visible_on_the_real_window() -> None:
+    audit = _selftest()["static"]["audit"]
+    assert audit["fail_closed"] is True  # checked with IsWindowVisible, not Qt's isVisible
+
+
+def test_inv7_a_raising_host_predicate_counts_as_no_and_never_kills_the_watchdog(
+    app: QApplication, world: _World
+) -> None:
+    calls = {"n": 0}
+
+    def predicate() -> bool:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return True  # lets allow_activation succeed
+        raise RuntimeError("host predicate is broken")
+
+    widget, guard = _attach(win.WindowClass.INTERACTIVE, can_take_focus=predicate)
+    guard.allow_activation(True)
+    widget.show()
+    world.affinity = winapi.WDA_NONE  # the exclusion check must still run on the same tick
+    guard._watchdog.timeout.emit()
+    assert not guard.activation_allowed  # revoked
+    assert world.affinity == winapi.WDA_EXCLUDEFROMCAPTURE  # and the watchdog still repaired the window
+
+
+@windows_only
 def test_inv7_real_window_focus_rules() -> None:
     focus = _selftest()["static"]["focus"]
     assert all(focus.values()), focus
