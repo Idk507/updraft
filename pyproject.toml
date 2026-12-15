@@ -1,0 +1,44 @@
+[project]
+name = "updraft-workspace"
+version = "0.1.0"
+description = "Updraft: Windows-native real-time computer-use agent (uv workspace root)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["shared", "host", "engine"]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "respx>=0.21",
+  "ruff>=0.6",
+  "mypy>=1.11",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"]
+ignore = ["S101"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["shared/tests", "host/tests", "engine/tests"]
+markers = [
+  "safety: tests that protect a safety invariant",
+  "desktop: needs an interactive Windows desktop session",
+  "network: calls a live model endpoint (excluded by default)",
+]
+addopts = "-m 'not network'"

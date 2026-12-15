@@ -1,0 +1,31 @@
+# .NET
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets (INV-9)
+.env
+.env.*
+!.env.example
+secrets/
+*.pfx
+*.pem
+*.key
+*.p12
+
+# Claude Code personal files and caches
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/.cache/
+
+# Benchmarks
+bench/runs/

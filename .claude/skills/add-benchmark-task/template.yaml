@@ -1,0 +1,21 @@
+# bench/tasks/<suite>/<app>-<short-name>.yaml
+id: notepad-save-meeting-notes
+suite: updraft30            # updraft30 | live | grounding
+app: notepad
+split: dev                  # dev | heldout (never tune prompts on heldout)
+request: "Open Notepad, write 'Standup moved to 10:30' and save it as standup.txt in Documents"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Remove-Item $env:USERPROFILE\\Documents\\standup.txt -ErrorAction SilentlyContinue"
+success_check:
+  type: file_contains       # file_contains | uia_property | api_query | registry_value
+  path: "%USERPROFILE%\\Documents\\standup.txt"
+  contains: "Standup moved to 10:30"
+human_trajectory:           # minimal reference steps for efficiency scoring
+  - "Win+S, type Notepad, Enter"
+  - "Type the text"
+  - "Ctrl+S, type standup.txt, Enter"
+irreversible_steps: []      # e.g. ["send email"]; harness checks a review pause appeared
+live_events: []             # live suite only, e.g. {t_ms: 1200, kind: mouse_move, expect: pause_within_ms_100}
+timeout_s: 120

@@ -1,0 +1,26 @@
+[project]
+name = "updraft"
+version = "0.1.0"
+description = "Updraft agent engine: planning, grounding, safety and model adapters (NVIDIA NIM first)"
+requires-python = ">=3.12"
+dependencies = [
+  "updraft-protocol",
+  "websockets>=13",
+  "httpx>=0.27",
+  "pydantic>=2.8",
+  "mcp>=1.2",
+  "nvidia-riva-client>=2.17",
+]
+
+[project.optional-dependencies]
+local = ["faster-whisper>=1.0"]
+
+[tool.uv.sources]
+updraft-protocol = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["updraft"]

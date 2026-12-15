@@ -1,0 +1,30 @@
+{
+  "type": "actions",
+  "id": "01JF8Z5Q7K2MACTIONS0001",
+  "ts": 18450,
+  "data": {
+    "batch_id": "b-0007",
+    "commands": [
+      {
+        "cid": "c-0031",
+        "kind": "invoke",
+        "args": {},
+        "target": { "eid": "e-142", "name": "Save", "type": "Button" },
+        "precondition": { "uia": { "eid": "e-142", "enabled": true }, "window_title_contains": "Notepad" },
+        "reversibility": "R1",
+        "origin_tags": ["USER"],
+        "verdict": "allow"
+      },
+      {
+        "cid": "c-0032",
+        "kind": "type",
+        "args": { "text": "standup.txt" },
+        "target": { "eid": "e-201", "name": "File name:", "type": "Edit" },
+        "precondition": { "uia": { "eid": "e-201", "focused": true } },
+        "reversibility": "R0",
+        "origin_tags": ["USER"],
+        "verdict": "allow"
+      }
+    ]
+  }
+}

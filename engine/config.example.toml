@@ -1,0 +1,36 @@
+# Copy to engine/config.toml. Model IDs are candidates: confirm them with /nim-check before use.
+# Keys are never stored here; they come from environment variables set by the host (INV-9).
+
+[providers.nim]
+base_url = "https://integrate.api.nvidia.com/v1"   # self-hosted NIM: http://localhost:8000/v1
+api_key_env = "NVIDIA_API_KEY"
+
+[providers.ollama]
+base_url = "http://127.0.0.1:11434/v1"
+
+[lanes.planner]
+provider = "nim"
+model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+supports_images = true
+max_tokens = 512
+temperature = 0.2
+
+[lanes.decide]
+provider = "nim"
+model = "<small Nemotron text model, e.g. Nemotron 3.5 Bolt; confirm ID>"
+supports_images = false
+timeout_ms = 400
+
+[lanes.ground]
+provider = "nim"
+model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+supports_images = true
+
+[speech]
+provider = "riva"                       # riva | faster_whisper
+server = "grpc.nvcf.nvidia.com:443"
+asr_function_id = "<function-id from the ASR model's API page on build.nvidia.com>"
+language = "en-US"
+
+[budget]
+max_requests_per_minute = 30            # stay under free-tier limits; tune after /nim-check

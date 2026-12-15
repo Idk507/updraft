@@ -1,0 +1,5 @@
+# Personal instructions (copy to CLAUDE.local.md; it is gitignored)
+
+- I'm on Windows; give PowerShell commands.
+- (Add how you like to work, e.g. "explain each new file before writing the next one".)
+- My test VM is named `updraft-vm`; its checkpoint is `clean`.
