@@ -1,0 +1,297 @@
+"""Make a Qt widget into an overlay window that the agent cannot see (INV-11).
+
+Two window classes (see docs/ui/design-spec.md):
+
+* PASSIVE: highlights, circles, the companion cursor. Click-through and never active.
+* INTERACTIVE: the command bar and the review pill. Takes clicks (Stop and Confirm must work) but is
+  never activated by being shown or clicked, so it cannot steal focus from the app being driven.
+
+Both are excluded from capture. The order matters, because Qt rewrites window styles whenever it
+re-creates the native window:
+
+    Qt flags and attributes  ->  create the native window (winId)  ->  Win32 styles, topmost, frame refresh
+    ->  capture exclusion  ->  read everything back  ->  only then show.
+
+``attach`` does all of that and raises ``OverlayError`` if anything did not stick, so a widget that failed
+is never shown. ``OverlayGuard`` then keeps watching (native window re-created, any Show, a 1 s watchdog).
+If it
+cannot repair the window it calls the REQUIRED ``on_blocked`` callback first (the host uses it to pause the
+session, because a hidden Stop button must never leave an agent running, INV-2/INV-3), and then hides the
+window, both through Qt and directly through Win32. Fail closed.
+
+Residual risk, stated plainly: code that calls ``widget.show()`` directly instead of ``guard.show()`` on a
+window that has lost its exclusion may expose it for part of one event-loop turn before the Show filter
+hides it.
+Always show through the guard.
+"""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Callable
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QWidget
+
+from updraft_host.overlay import winapi as w
+
+_PASSIVE_BITS = w.WS_EX_TRANSPARENT | w.WS_EX_NOACTIVATE | w.WS_EX_TOOLWINDOW | w.WS_EX_LAYERED
+_INTERACTIVE_BITS = w.WS_EX_NOACTIVATE | w.WS_EX_TOOLWINDOW
+
+WATCHDOG_MS = 1000
+ACTIVATION_TIMEOUT_MS = 30_000
+
+
+class WindowClass(enum.Enum):
+    PASSIVE = "passive"
+    INTERACTIVE = "interactive"
+
+
+def _qt_flags(cls: WindowClass) -> Qt.WindowType:
+    flags = (
+        Qt.WindowType.Tool
+        | Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.WindowStaysOnTopHint
+        | Qt.WindowType.WindowDoesNotAcceptFocus
+    )
+    if cls is WindowClass.PASSIVE:
+        flags |= Qt.WindowType.WindowTransparentForInput
+    return flags
+
+
+def configure(widget: QWidget, cls: WindowClass) -> None:
+    """Qt side only: flags and attributes. Call before the native window exists."""
+    widget.setWindowFlags(_qt_flags(cls))
+    widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    if cls is WindowClass.PASSIVE:
+        widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+
+def hwnd_of(widget: QWidget) -> int:
+    return int(widget.winId())  # creates the native window if it does not exist yet
+
+
+def verify(widget: QWidget, cls: WindowClass, *, activation_allowed: bool = False) -> list[str]:
+    """Read the REAL window state and return what is wrong (empty list = good). Never trusts Qt's view."""
+    problems: list[str] = []
+    try:
+        hwnd = hwnd_of(widget)
+        style = w.get_ex_style(hwnd)
+        affinity = w.get_display_affinity(hwnd)
+    except w.OverlayError as exc:
+        return [str(exc)]
+    if affinity != w.WDA_EXCLUDEFROMCAPTURE:
+        problems.append(f"not excluded from capture (affinity {affinity:#x})")
+    want = _PASSIVE_BITS if cls is WindowClass.PASSIVE else _INTERACTIVE_BITS
+    if activation_allowed:
+        want &= ~w.WS_EX_NOACTIVATE
+    for name, bit in (
+        ("WS_EX_TRANSPARENT", w.WS_EX_TRANSPARENT),
+        ("WS_EX_NOACTIVATE", w.WS_EX_NOACTIVATE),
+        ("WS_EX_TOOLWINDOW", w.WS_EX_TOOLWINDOW),
+        ("WS_EX_LAYERED", w.WS_EX_LAYERED),
+    ):
+        if want & bit and not style & bit:
+            problems.append(f"missing {name}")
+    if cls is WindowClass.INTERACTIVE and style & w.WS_EX_TRANSPARENT:
+        problems.append("interactive window is click-through (Stop/Confirm would not work)")
+    if not style & w.WS_EX_TOPMOST:
+        problems.append("missing WS_EX_TOPMOST")
+    return problems
+
+
+def find_unexcluded_windows() -> list[str]:
+    """Audit: every visible top-level window of THIS process that is not capture-excluded. Qt opens its own
+    top-level windows (tooltips, menus, combo and completer popups) that never go through ``attach``;
+    call this
+    after the UI is built and treat anything it returns as an INV-11 bug."""
+    out: list[str] = []
+    app = QApplication.instance()
+    if app is None:
+        return out
+    for top in QApplication.topLevelWidgets():
+        if not top.isVisible() or not top.internalWinId():
+            continue
+        if not w.is_excluded_from_capture(int(top.internalWinId())):
+            out.append(f"{type(top).__name__}({top.objectName() or top.windowTitle() or '?'})")
+    return out
+
+
+class OverlayGuard(QObject):
+    """Owns the overlay invariants for one widget. Create it with ``attach``."""
+
+    blocked = Signal(str)  # also emitted when the widget had to be hidden; the argument says why
+
+    def __init__(
+        self,
+        widget: QWidget,
+        cls: WindowClass,
+        on_blocked: Callable[[str], None],
+        can_take_focus: Callable[[], bool] | None = None,
+    ) -> None:
+        super().__init__(widget)
+        self.widget = widget
+        self.cls = cls
+        self.last_block_error: Exception | None = None
+        self._on_blocked = on_blocked
+        self._can_take_focus = can_take_focus
+        self._activation_allowed = False
+        self._checking = False
+        self._dirty = False
+        configure(widget, cls)
+        self._apply()  # raises OverlayError before anything can be shown
+        widget.installEventFilter(self)
+        self._watchdog = QTimer(self)
+        self._watchdog.setInterval(WATCHDOG_MS)
+        self._watchdog.timeout.connect(self._on_watchdog)
+        self._watchdog.start()
+        self._revoke = QTimer(self)
+        self._revoke.setSingleShot(True)
+        self._revoke.setInterval(ACTIVATION_TIMEOUT_MS)
+        self._revoke.timeout.connect(self._revoke_activation)
+
+    @property
+    def activation_allowed(self) -> bool:
+        return self._activation_allowed
+
+    def _apply(self, *, activation_allowed: bool | None = None) -> None:
+        allowed = self._activation_allowed if activation_allowed is None else activation_allowed
+        hwnd = hwnd_of(self.widget)
+        bits = _PASSIVE_BITS if self.cls is WindowClass.PASSIVE else _INTERACTIVE_BITS
+        remove = w.WS_EX_TRANSPARENT if self.cls is WindowClass.INTERACTIVE else 0
+        if allowed:
+            bits &= ~w.WS_EX_NOACTIVATE
+            remove |= w.WS_EX_NOACTIVATE
+        # LAYERED is added by Qt for translucent windows; adding it by hand to a window that never paints
+        # through a layered surface would make it invisible, so only require it for PASSIVE.
+        add = bits & ~(w.WS_EX_LAYERED if self.cls is WindowClass.INTERACTIVE else 0)
+        w.set_ex_style_bits(hwnd, add=add, remove=remove)
+        w.set_topmost(hwnd)  # SetWindowLongPtr cannot set TOPMOST; it needs SetWindowPos
+        w.exclude_from_capture(hwnd)
+        problems = verify(self.widget, self.cls, activation_allowed=allowed)
+        if problems:
+            raise w.OverlayError("; ".join(problems))
+
+    def _block(self, reason: str) -> None:
+        """Fail closed. Tell the host FIRST (so it can pause the session), then hide by every route."""
+        try:
+            self._on_blocked(reason)
+        except Exception as exc:  # the hide below must happen even if the host callback is broken
+            self.last_block_error = exc
+        self._force_hide()
+        # If this ran inside Qt's own show routine, Qt maps the native window AFTER we returned and believes
+        # it is hidden, so a plain widget.hide() later would do nothing. Hide it at the Win32 level again.
+        QTimer.singleShot(0, self._force_hide)
+        QTimer.singleShot(50, self._force_hide)
+        self.blocked.emit(reason)
+
+    def _force_hide(self) -> None:
+        try:
+            self.widget.hide()
+            handle = int(self.widget.internalWinId())
+            if handle and w.is_window_visible(handle):
+                w.hide_window(handle)
+        except (RuntimeError, w.OverlayError):
+            pass  # the widget or its window is already gone
+
+    def reverify(self) -> list[str]:
+        """Re-read the window. If it drifted (for example Qt re-created it), try to repair it once;
+        if that fails, block it and report why. Returns the problems found (empty list = fine)."""
+        if self._checking:
+            self._dirty = True  # a change arrived while checking: look again afterwards, never drop it
+            return []
+        self._checking = True
+        try:
+            problems = self._check_once()
+            while self._dirty and not problems:
+                self._dirty = False
+                problems = self._check_once()
+            self._dirty = False
+            return problems
+        finally:
+            self._checking = False
+
+    def _check_once(self) -> list[str]:
+        problems = verify(self.widget, self.cls, activation_allowed=self._activation_allowed)
+        if not problems:
+            return []
+        try:
+            self._apply()
+            return []
+        except w.OverlayError as exc:
+            self._block(f"{'; '.join(problems)} ({exc})")
+            return problems
+
+    def allow_activation(self, allowed: bool) -> None:
+        """Let the INTERACTIVE bar take keyboard focus so the USER can type in it. The host passes
+        ``can_take_focus`` (true only while no agent action can run, INV-7) and this refuses otherwise.
+        It revokes itself on hide, on losing focus and after 30 s. The flag only changes once the new
+        state is verified; a failure to go back to non-activating blocks the window."""
+        if self.cls is not WindowClass.INTERACTIVE:
+            raise w.OverlayError("only interactive windows can take focus")
+        if allowed and not (self._can_take_focus is not None and self._can_take_focus()):
+            raise w.OverlayError("focus is not allowed while the agent may act")
+        try:
+            self._apply(activation_allowed=allowed)
+        except w.OverlayError as exc:
+            self._activation_allowed = False
+            try:
+                self._apply(activation_allowed=False)
+            except w.OverlayError:
+                pass
+            self._block(f"could not change activation: {exc}")
+            raise
+        self._activation_allowed = allowed
+        if allowed:
+            self._revoke.start()
+        else:
+            self._revoke.stop()
+
+    def _revoke_activation(self) -> None:
+        if self._activation_allowed:
+            try:
+                self.allow_activation(False)
+            except w.OverlayError:
+                pass  # allow_activation already blocked the window
+
+    def stop_watchdog(self) -> None:
+        """For the capture self-test only: lets it hold a window un-excluded long enough to measure."""
+        self._watchdog.stop()
+
+    def _on_watchdog(self) -> None:
+        if self.widget.isVisible():
+            self.reverify()
+
+    def show(self) -> None:
+        """Show without activating. Re-verifies first, so a drifted window is repaired or stays hidden."""
+        if self.reverify():
+            return
+        self.widget.show()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is not self.widget:
+            return False
+        kind = event.type()
+        if kind in (QEvent.Type.WinIdChange, QEvent.Type.Show):
+            if self.widget.internalWinId():  # 0 while the window is being destroyed: never re-create it
+                self.reverify()
+        elif kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate) and self._activation_allowed:
+            self._revoke_activation()
+        return False
+
+
+def attach(
+    widget: QWidget,
+    cls: WindowClass,
+    *,
+    on_blocked: Callable[[str], None],
+    can_take_focus: Callable[[], bool] | None = None,
+) -> OverlayGuard:
+    """Configure ``widget`` as an overlay window and return its guard. Raises OverlayError on any failure.
+
+    ``on_blocked(reason)`` is required: it runs before a failed window is hidden. For INTERACTIVE chrome
+    (Stop, Confirm) it MUST pause the session. If ``attach`` raises for the command bar, do not start a
+    session.
+    """
+    return OverlayGuard(widget, cls, on_blocked, can_take_focus)

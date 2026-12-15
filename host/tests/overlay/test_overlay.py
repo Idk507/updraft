@@ -1,0 +1,392 @@
+"""INV-11 overlay layer: real Win32 calls on a hidden window, guard logic on a fake window world, and the
+live capture proof (desktop only). Test names carry the invariant they protect."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QWidget
+from updraft_host.overlay import winapi
+from updraft_host.overlay import window as win
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
+HOST = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module")
+def app() -> QApplication:
+    return QApplication.instance() or QApplication([])  # type: ignore[return-value]
+
+
+def _create_hidden_window() -> int:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]  # fmt: skip
+    style = 0x80000000  # WS_POPUP: top-level, never shown
+    hwnd = user32.CreateWindowExW(0, "STATIC", "updraft-test", style, 0, 0, 10, 10, None, None, None, None)
+    assert hwnd
+    return int(hwnd)
+
+
+def _destroy(hwnd: int) -> None:
+    user32 = ctypes.WinDLL("user32")
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow(wintypes.HWND(hwnd))
+
+
+@pytest.fixture
+def hidden_hwnd() -> Iterator[int]:
+    """A real top-level window that is never shown, made with plain Win32 (no Qt platform needed)."""
+    hwnd = _create_hidden_window()
+    yield hwnd
+    _destroy(hwnd)
+
+
+# ---- winapi, real handle ----------------------------------------------------------------------------
+
+
+@windows_only
+def test_inv11_exclude_from_capture_reads_back(hidden_hwnd: int) -> None:
+    assert winapi.get_display_affinity(hidden_hwnd) == winapi.WDA_NONE
+    assert not winapi.is_excluded_from_capture(hidden_hwnd)
+    winapi.exclude_from_capture(hidden_hwnd)
+    assert winapi.get_display_affinity(hidden_hwnd) == winapi.WDA_EXCLUDEFROMCAPTURE
+    assert winapi.is_excluded_from_capture(hidden_hwnd)
+
+
+@windows_only
+def test_inv11_ex_style_bits_add_and_remove(hidden_hwnd: int) -> None:
+    now = winapi.set_ex_style_bits(hidden_hwnd, add=winapi.WS_EX_TRANSPARENT | winapi.WS_EX_NOACTIVATE)
+    assert now & winapi.WS_EX_TRANSPARENT and now & winapi.WS_EX_NOACTIVATE
+    now = winapi.set_ex_style_bits(hidden_hwnd, remove=winapi.WS_EX_TRANSPARENT)
+    assert not now & winapi.WS_EX_TRANSPARENT and now & winapi.WS_EX_NOACTIVATE
+
+
+@windows_only
+def test_inv11_topmost_needs_setwindowpos(hidden_hwnd: int) -> None:
+    winapi.set_topmost(hidden_hwnd)
+    assert winapi.get_ex_style(hidden_hwnd) & winapi.WS_EX_TOPMOST
+
+
+@windows_only
+def test_inv11_dead_or_null_handles_raise() -> None:
+    destroyed = _create_hidden_window()
+    _destroy(destroyed)  # a handle that really was live
+    for bad in (0, destroyed):
+        with pytest.raises(winapi.OverlayError):
+            winapi.exclude_from_capture(bad)
+        with pytest.raises(winapi.OverlayError):
+            winapi.get_ex_style(bad)
+        assert not winapi.is_excluded_from_capture(bad)
+
+
+@windows_only
+def test_inv1_never_touches_another_process_window() -> None:
+    """The helpers change window behaviour, so they must refuse windows this process does not own."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetShellWindow.restype = wintypes.HWND
+    shell = int(user32.GetShellWindow() or 0)
+    if not shell:
+        pytest.skip("no shell window in this session")
+    with pytest.raises(winapi.OverlayError, match="another process"):
+        winapi.set_ex_style_bits(shell, add=winapi.WS_EX_TRANSPARENT)
+    with pytest.raises(winapi.OverlayError, match="another process"):
+        winapi.hide_window(shell)
+    with pytest.raises(winapi.OverlayError, match="another process"):
+        winapi.exclude_from_capture(shell)
+
+
+def test_inv11_old_windows_build_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before build 19041 the flag degrades to a black box in captures, which is not INV-11, so refuse."""
+    monkeypatch.setattr(winapi, "windows_build", lambda: 18363)
+    with pytest.raises(winapi.OverlayError, match="19041"):
+        winapi.exclude_from_capture(1234)
+
+
+# ---- guard logic on a fake window world ----------------------------------------------------------------
+
+
+class _World:
+    """Stands in for the real window: a style word and an affinity, with switchable failure."""
+
+    def __init__(self) -> None:
+        self.style = 0
+        self.affinity = winapi.WDA_NONE
+        self.exclude_fails = False
+        self.style_fails = False
+
+    def install(self, mp: pytest.MonkeyPatch) -> None:
+        mp.setattr(win, "hwnd_of", lambda widget: 4242)
+        mp.setattr(winapi, "get_ex_style", lambda h: self.style)
+        mp.setattr(winapi, "get_display_affinity", lambda h: self.affinity)
+
+        def set_bits(h: int, *, add: int = 0, remove: int = 0) -> int:
+            if self.style_fails:
+                raise winapi.OverlayError("simulated: style change failed")
+            self.style = (self.style | add) & ~remove
+            return self.style
+
+        def exclude(h: int) -> None:
+            if self.exclude_fails:
+                raise winapi.OverlayError("simulated failure")
+            self.affinity = winapi.WDA_EXCLUDEFROMCAPTURE
+
+        def topmost(h: int) -> None:
+            self.style |= winapi.WS_EX_TOPMOST
+
+        mp.setattr(winapi, "set_ex_style_bits", set_bits)
+        mp.setattr(winapi, "exclude_from_capture", exclude)
+        mp.setattr(winapi, "set_topmost", topmost)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    fake = _World()
+    fake.install(monkeypatch)
+    return fake
+
+
+def _attach(
+    cls: win.WindowClass, reasons: list[str] | None = None, can_take_focus: Any = None
+) -> tuple[QWidget, win.OverlayGuard]:
+    widget = QWidget()
+    sink = reasons if reasons is not None else []
+    return widget, win.attach(widget, cls, on_blocked=sink.append, can_take_focus=can_take_focus)
+
+
+def test_inv11_passive_overlay_is_click_through_noactivate_excluded(app: QApplication, world: _World) -> None:
+    widget, guard = _attach(win.WindowClass.PASSIVE)
+    assert win.verify(widget, win.WindowClass.PASSIVE) == []
+    assert world.style & winapi.WS_EX_TRANSPARENT
+    assert world.style & winapi.WS_EX_NOACTIVATE
+    assert world.style & winapi.WS_EX_TOPMOST
+    assert world.affinity == winapi.WDA_EXCLUDEFROMCAPTURE
+    assert guard.cls is win.WindowClass.PASSIVE
+
+
+def test_inv3_interactive_window_is_never_click_through(app: QApplication, world: _World) -> None:
+    world.style |= winapi.WS_EX_TRANSPARENT  # something set it by mistake
+    _attach(win.WindowClass.INTERACTIVE)
+    assert not world.style & winapi.WS_EX_TRANSPARENT  # Stop and Confirm must stay clickable
+    assert world.style & winapi.WS_EX_NOACTIVATE
+
+
+def test_inv11_attach_raises_when_exclusion_fails(app: QApplication, world: _World) -> None:
+    world.exclude_fails = True
+    shown: list[bool] = []
+    widget = QWidget()
+    widget.showEvent = lambda event: shown.append(True)  # type: ignore[method-assign]
+    with pytest.raises(winapi.OverlayError):
+        win.attach(widget, win.WindowClass.PASSIVE, on_blocked=lambda r: None)
+    assert shown == []  # attach never reached a show
+
+
+def test_inv11_attach_raises_if_exclusion_does_not_stick(
+    app: QApplication, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that says success while the readback says otherwise must still fail closed."""
+    monkeypatch.setattr(winapi, "exclude_from_capture", lambda h: None)  # claims success, changes nothing
+    with pytest.raises(winapi.OverlayError, match="not excluded"):
+        _attach(win.WindowClass.PASSIVE)
+
+
+def test_inv11_guard_repairs_a_recreated_window(app: QApplication, world: _World) -> None:
+    _, guard = _attach(win.WindowClass.PASSIVE)
+    world.affinity = winapi.WDA_NONE  # Qt re-created the native window; the new one has no exclusion
+    world.style = 0
+    assert guard.reverify() == []
+    assert world.affinity == winapi.WDA_EXCLUDEFROMCAPTURE
+    assert world.style & winapi.WS_EX_TRANSPARENT and world.style & winapi.WS_EX_TOPMOST
+
+
+def test_inv2_guard_tells_the_host_before_it_hides_and_reports_why(app: QApplication, world: _World) -> None:
+    order: list[str] = []
+    widget = QWidget()
+
+    def on_blocked(reason: str) -> None:
+        order.append(f"host_told(visible={widget.isVisible()})")  # must run while still visible
+
+    guard = win.attach(widget, win.WindowClass.INTERACTIVE, on_blocked=on_blocked)
+    signalled: list[str] = []
+    guard.blocked.connect(signalled.append)
+    widget.show()
+    world.affinity = winapi.WDA_NONE
+    world.exclude_fails = True
+    assert guard.reverify() != []
+    assert order == ["host_told(visible=True)"]  # the session can be paused before Stop disappears
+    assert not widget.isVisible()
+    assert signalled and "not excluded" in signalled[0]
+
+
+def test_inv2_a_broken_host_callback_still_hides_the_window(app: QApplication, world: _World) -> None:
+    widget = QWidget()
+
+    def boom(reason: str) -> None:
+        raise RuntimeError("host callback failed")
+
+    guard = win.attach(widget, win.WindowClass.PASSIVE, on_blocked=boom)
+    widget.show()
+    world.affinity = winapi.WDA_NONE
+    world.exclude_fails = True
+    guard.reverify()
+    assert not widget.isVisible()
+    assert isinstance(guard.last_block_error, RuntimeError)
+
+
+def test_inv11_guard_show_refuses_a_drifted_window(app: QApplication, world: _World) -> None:
+    widget, guard = _attach(win.WindowClass.INTERACTIVE)
+    world.affinity = winapi.WDA_NONE
+    world.exclude_fails = True
+    guard.show()
+    assert not widget.isVisible()
+
+
+def test_inv11_a_change_that_arrives_while_checking_is_not_dropped(app: QApplication, world: _World) -> None:
+    _, guard = _attach(win.WindowClass.PASSIVE)
+    calls: list[int] = []
+    real = guard._check_once
+
+    def check_once() -> list[str]:
+        calls.append(1)
+        if len(calls) == 1:
+            guard.reverify()  # a second event lands in the middle of the first check
+        return real()
+
+    guard._check_once = check_once  # type: ignore[method-assign]
+    guard.reverify()
+    assert len(calls) == 2
+
+
+def test_inv7_focus_is_refused_unless_the_host_says_no_agent_action_can_run(
+    app: QApplication, world: _World
+) -> None:
+    idle = {"value": False}
+    bar, guard = _attach(win.WindowClass.INTERACTIVE, can_take_focus=lambda: idle["value"])
+    with pytest.raises(winapi.OverlayError, match="agent may act"):
+        guard.allow_activation(True)
+    assert world.style & winapi.WS_EX_NOACTIVATE and not guard.activation_allowed
+    idle["value"] = True
+    guard.allow_activation(True)
+    assert not world.style & winapi.WS_EX_NOACTIVATE and guard.activation_allowed
+    assert win.verify(bar, win.WindowClass.INTERACTIVE, activation_allowed=True) == []
+    guard.allow_activation(False)
+    assert world.style & winapi.WS_EX_NOACTIVATE
+
+
+def test_inv7_no_host_predicate_means_no_focus_ever(app: QApplication, world: _World) -> None:
+    _, guard = _attach(win.WindowClass.INTERACTIVE)  # can_take_focus not supplied
+    with pytest.raises(winapi.OverlayError):
+        guard.allow_activation(True)
+
+
+def test_inv7_overlays_can_never_take_focus(app: QApplication, world: _World) -> None:
+    _, guard = _attach(win.WindowClass.PASSIVE, can_take_focus=lambda: True)
+    with pytest.raises(winapi.OverlayError, match="only interactive"):
+        guard.allow_activation(True)
+
+
+def test_inv7_focus_is_revoked_when_the_window_hides(app: QApplication, world: _World) -> None:
+    bar, guard = _attach(win.WindowClass.INTERACTIVE, can_take_focus=lambda: True)
+    guard.allow_activation(True)
+    bar.show()
+    bar.hide()
+    app.processEvents()
+    assert not guard.activation_allowed
+    assert world.style & winapi.WS_EX_NOACTIVATE
+
+
+def test_inv7_a_failed_activation_change_leaves_the_safe_state_and_blocks(
+    app: QApplication, world: _World
+) -> None:
+    reasons: list[str] = []
+    _, guard = _attach(win.WindowClass.INTERACTIVE, reasons, can_take_focus=lambda: True)
+    world.style_fails = True
+    with pytest.raises(winapi.OverlayError):
+        guard.allow_activation(True)
+    assert not guard.activation_allowed  # the flag does not move until the change is verified
+    assert reasons  # and the host was told
+
+
+def test_inv11_qt_flags_match_the_ui_checks(app: QApplication, world: _World) -> None:
+    """The QA harness's window-class checks agree with what attach() applies."""
+    from updraft_host.ui.qa.checks import check_interactive_chrome_flags, check_passive_overlay_flags
+
+    passive, _ = _attach(win.WindowClass.PASSIVE)
+    chrome, _ = _attach(win.WindowClass.INTERACTIVE)
+    assert [f for f in check_passive_overlay_flags(passive) if f.severity == "error"] == []
+    assert [f for f in check_interactive_chrome_flags(chrome) if f.severity == "error"] == []
+
+
+def test_inv11_offscreen_window_without_a_real_handle_fails_closed(app: QApplication) -> None:
+    """No fake world: on the offscreen platform there is no real HWND, so attach must refuse."""
+    if app.platformName() != "offscreen":
+        pytest.skip("only meaningful on the offscreen platform")
+    with pytest.raises(winapi.OverlayError):
+        win.attach(QWidget(), win.WindowClass.PASSIVE, on_blocked=lambda r: None)
+
+
+# ---- real windows in a subprocess ----------------------------------------------------------------------
+
+
+def _selftest(*extra: str) -> dict[str, Any]:
+    env = {**os.environ, "PYTHONPATH": str(HOST), "QT_QPA_PLATFORM": "windows"}
+    proc = subprocess.run(  # noqa: S603 (fixed argv, our own module)
+        [sys.executable, "-m", "updraft_host.overlay.selftest", *extra],
+        capture_output=True, text=True, env=env, cwd=str(HOST), timeout=90, check=False,
+    )  # fmt: skip
+    line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else proc.stderr[-500:]
+    assert proc.returncode == 0, line
+    return json.loads(line)  # type: ignore[no-any-return]
+
+
+@windows_only
+def test_inv11_real_qt_windows_get_the_right_styles() -> None:
+    static = _selftest()["static"]
+    assert static["passive"]["problems"] == [] and static["interactive"]["problems"] == []
+    assert static["repair"]["affinity_after"] == winapi.WDA_EXCLUDEFROMCAPTURE
+
+
+@windows_only
+def test_inv11_direct_show_of_a_broken_window_never_stays_visible() -> None:
+    """The bypass path: exclusion lost, repair impossible, caller used widget.show() not guard.show().
+    The native window must not remain visible and the host must have been told (real HWND)."""
+    bypass = _selftest()["static"]["bypass"]
+    assert bypass["visible_after"] is False
+    assert bypass["host_told"] is True
+
+
+@windows_only
+def test_inv7_real_window_focus_rules() -> None:
+    focus = _selftest()["static"]["focus"]
+    assert all(focus.values()), focus
+
+
+@pytest.mark.desktop
+@pytest.mark.skipif(not os.environ.get("UPDRAFT_DESKTOP"), reason="flashes squares; set UPDRAFT_DESKTOP=1")
+def test_inv11_overlay_and_chrome_are_invisible_to_the_capture_pipeline() -> None:
+    """T10. Magenta overlay and yellow chrome (both excluded) must be absent from WGC frames inside their own
+    rectangles while a cyan normal window is present; with the exclusion off both must appear (so the
+    detector is not blind). The process's own audit must list only the cyan control."""
+    cap = _selftest("--capture")["capture"]
+    area = cap["excluded"]["cyan"]
+    assert area >= 1000
+    assert cap["excluded"]["magenta"] <= 5 and cap["excluded"]["yellow"] <= 5
+    assert cap["control_not_excluded"]["magenta"] >= 0.9 * area
+    assert cap["control_not_excluded"]["yellow"] >= 0.9 * area
+    assert len(cap["audit_unexcluded"]) == 1

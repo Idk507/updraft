@@ -50,6 +50,13 @@ default.
      **accepts clicks**. Click-through chrome would make Stop and Confirm unusable (`check_interactive_chrome_flags`).
   Both are excluded from capture with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (INV-11), so the agent
   never sees its own UI. The flag checks cover the Qt side; capture exclusion is a real-window desktop test.
+  Implementation: `host/updraft_host/overlay`. Every overlay or chrome window must go through
+  `attach(widget, WindowClass.PASSIVE | INTERACTIVE)` and show through `guard.show()`. `attach` applies the Qt flags,
+  the Win32 styles and `WDA_EXCLUDEFROMCAPTURE`, reads them all back, and raises `OverlayError` (so nothing is shown)
+  if anything did not stick. The guard re-checks when Qt re-creates the native window and hides the widget if it
+  cannot repair it. Proof: `python -m updraft_host.overlay.selftest --capture` shows a magenta excluded window and a
+  cyan normal one, captures with WGC, and requires cyan seen, magenta absent, and magenta visible again when the
+  exclusion is switched off (negative control). Needs Windows 10 build 19041 or later.
 - The in-widget Esc-twice handler is a fallback only. The hard stop is the guard process's global hook (INV-3).
 - The review pill carries the id of the pending action in its signals, ignores Confirm for 300 ms after it
   appears, gives Cancel the initial focus, and treats a timeout as cancel (INV-5).
