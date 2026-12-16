@@ -18,7 +18,7 @@ if (-not $env:NVIDIA_API_KEY) {
     $env:NVIDIA_API_KEY = [Environment]::GetEnvironmentVariable("NVIDIA_API_KEY", "User")
 }
 $arguments = @("-m", "updraft_host")
-if ($Drive) { $arguments += @("--mode", "drive") }
+$arguments += @("--mode", $(if ($Drive) { "drive" } else { "watch" }))
 if ($Demo) { $arguments += "--demo" }
 if ($Task) { $arguments += @("--task", $Task) }
 & $python @arguments

@@ -10,7 +10,9 @@
 - Also working (ADR 0007, verified live 2026-12-16): push-to-talk voice on NVIDIA-hosted Whisper (hold `Ctrl+Alt+U`
   or use the Mic button) and a tray icon. Tested with synthetic speech fed in place of the microphone; the owner's
   own voice on the real microphone is still to be tried.
-- Next: settings screen for the API key, then the `.exe` and installer. Read-only email is still open.
+- Also working (ADR 0009, verified 2026-12-16): Settings window (API key in Credential Manager, suggest / do mode) and
+  a Windows installer built by `packaging/build.ps1`. Installed, tested end to end including voice, and uninstalled.
+- Next: see `docs/proposals/next-phase.md`.
 - Phase gates below have not been formally measured (`/gate-check`); Updraft-30 and live suites still need a VM.
 
 ## Gates

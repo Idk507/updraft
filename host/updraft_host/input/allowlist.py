@@ -21,7 +21,7 @@ NEVER = frozenset(
         "whatsapp.exe", "telegram.exe",
         "systemsettings.exe", "control.exe", "explorer.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
         "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "mintty.exe",
-        "code.exe", "claude.exe",
+        "code.exe", "claude.exe", "updraft.exe", "updraftworker.exe",
     }
 )  # fmt: skip
 

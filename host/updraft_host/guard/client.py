@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
+
+from updraft_host import launch
 
 
 class GuardError(RuntimeError):
@@ -22,12 +23,13 @@ class GuardClient:
         self._armed = threading.Event()
         self._error = ""
         self._closing = False
-        self._process = subprocess.Popen(
-            [sys.executable, "-m", "updraft_host.guard"],
+        self._process = subprocess.Popen(  # noqa: S603 - fixed argv, our own program
+            launch.worker("guard"),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
             bufsize=1,
+            creationflags=launch.flags(),
         )
         threading.Thread(target=self._read, daemon=True).start()
         if not self._ready.wait(10) or self._error:

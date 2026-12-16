@@ -1,6 +1,7 @@
 """Updraft: the host process and entry point.
 
-    python -m updraft_host                  # Watch-only: plans and shows the next step, touches nothing
+    python -m updraft_host                  # the mode chosen in Settings; Watch-only until you change it
+    python -m updraft_host --mode watch     # plans and shows the next step, touches nothing
     python -m updraft_host --mode drive     # acts, only inside allowlisted apps (ADR 0006)
     python -m updraft_host --demo           # also opens the fixture app to try it on
 
@@ -26,11 +27,12 @@ from typing import Any
 
 import updraft_protocol as p
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from updraft_protocol import rules
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
+from updraft_host import keys, launch, preferences
 from updraft_host.audio import Microphone, Recorder, WavFile
 from updraft_host.audit import AuditLog
 from updraft_host.guard.client import GuardClient, GuardError
@@ -38,12 +40,14 @@ from updraft_host.hotkey import Hotkey
 from updraft_host.input import allowlist
 from updraft_host.input.executor import Executor, Precondition
 from updraft_host.input.gate import DispatchRefused
+from updraft_host.instance import SingleInstance
 from updraft_host.overlay import winapi
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner
 from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
+from updraft_host.ui.settings import SettingsDialog
 from updraft_host.uia.live import LiveUia
 from updraft_host.voice import Voice
 
@@ -127,6 +131,8 @@ class Controller(QObject):
         self.last_say = ""
         self.snapshot: p.UiaSnapshot = NO_APP
         self.tainted = False  # this task has read a web page: every further step needs the user (INV-7)
+        self.settings: SettingsDialog | None = None  # the open Settings window
+        self.restart = False  # settings changed: start a new Updraft once this one has shut down
         self.workspace = Path(args.workspace).resolve()
         self.worker = Worker()
         self.shell = OverlayShell(app, on_blocked=lambda reason: None)
@@ -152,9 +158,9 @@ class Controller(QObject):
         self.shell.stop_requested.connect(self.voice.cancel)
         self.shell.bar.mic.toggled.connect(self.on_mic)
         self.hotkey = Hotkey()
-        self.hotkey.pressed.connect(self.voice.on_press)
+        self.hotkey.pressed.connect(self.on_talk_key)
         self.hotkey.released.connect(self.voice.on_release)
-        self.tray = Tray(self.show_for_typing, self.quit, self.hotkey.name)
+        self.tray = Tray(self.show_for_typing, self.open_settings, self.quit, self.hotkey.name)
 
         self.tracker = QTimer(self)
         self.tracker.setInterval(250)
@@ -204,16 +210,47 @@ class Controller(QObject):
         with contextlib.suppress(ShellError):
             self.shell.focus_bar()
 
+    def on_talk_key(self) -> None:
+        if self.settings is None:  # no recording while the Settings window is open
+            self.voice.on_press()
+
     def on_mic(self, checked: bool) -> None:
-        if checked:
+        if checked and self.settings is not None:
+            self.show_listening("off")
+        elif checked:
             self.voice.start()
         else:
             self.voice.finish()
 
+    def open_settings(self) -> None:
+        if self.running or self.starting or self.review_pending():
+            if self.ensure_bar():
+                self.message("Stop the current task first, then open Settings.")
+            return
+        if self.settings is None:
+            self.voice.cancel()
+            self.settings = SettingsDialog(hotkey=self.hotkey.name)
+            self.settings.finished.connect(self.on_settings_closed)
+        self.settings.show()
+        self.settings.raise_()
+        self.settings.activateWindow()
+
+    def on_settings_closed(self, _result: int) -> None:
+        dialog, self.settings = self.settings, None
+        if dialog is None:
+            return
+        dialog.deleteLater()
+        if dialog.changed:  # the key and the mode are read at startup
+            mode, source = preferences.load().mode, keys.current()[1].value
+            self.audit.write("settings.changed", "user", mode=mode, key_source=source)
+            self.restart = True
+            self.app.exit(0)
+
     def quit(self) -> None:
+        # exit(), here and elsewhere: quit() first asks every window to close, and the bar refuses.
         if self.running:
             self.interrupt("stop_button", "Stopped.")
-        self.app.quit()
+        self.app.exit(0)
 
     def message(self, text: str, *, log: bool = True) -> None:
         self.shell.bar.set_message(text)
@@ -237,6 +274,9 @@ class Controller(QObject):
 
     def on_task(self, text: str, source: str = "typed") -> None:
         if self.running:
+            return
+        if self.settings is not None:  # nothing acts while the window that holds the key and the mode is open
+            self.message("Close Settings first.")
             return
         if self.shell.is_blocked:
             try:
@@ -538,7 +578,7 @@ class Controller(QObject):
             return
         self.voice.cancel()
         if not self.tray.available:
-            self.app.quit()
+            self.app.exit(0)
             return
         self.shell.end_session()
         self.shell.hide_bar()
@@ -560,10 +600,10 @@ class Controller(QObject):
         self.worker.close()
 
 
-def start_engine(token: str) -> tuple[subprocess.Popen[str], int]:
-    env = {**os.environ, "UPDRAFT_LAUNCH_TOKEN": token}
-    process = subprocess.Popen(
-        [sys.executable, "-m", "updraft.server"], env=env, stdout=subprocess.PIPE, text=True
+def start_engine(token: str, key: str) -> tuple[subprocess.Popen[str], int]:
+    env = {**keys.with_key(os.environ, key), "UPDRAFT_LAUNCH_TOKEN": token}
+    process = subprocess.Popen(  # noqa: S603 - fixed argv, our own program
+        launch.worker("engine"), env=env, stdout=subprocess.PIPE, text=True, creationflags=launch.flags()
     )
     assert process.stdout is not None
     found: queue.Queue[int] = queue.Queue()
@@ -582,7 +622,7 @@ def start_engine(token: str) -> tuple[subprocess.Popen[str], int]:
         port = 0
     if not port:
         process.kill()
-        raise RuntimeError("the engine did not start (see the message above; is NVIDIA_API_KEY set?)")
+        raise RuntimeError("the planner process did not start")
     return process, port
 
 
@@ -593,11 +633,14 @@ def start_fixture() -> subprocess.Popen[bytes]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="updraft", description="Updraft computer-use agent.")
-    parser.add_argument("--mode", choices=["watch", "drive"], default="watch")
+    parser.add_argument(
+        "--mode", choices=["watch", "drive"], default=None, help="default: as set in Settings"
+    )
     parser.add_argument("--allow", action="append", default=[], help="an exe name it may act in; repeatable")
     parser.add_argument("--demo", action="store_true", help="open the fixture app as something to try it on")
     parser.add_argument("--task", default="", help="start this task straight away")
     parser.add_argument("--exit-when-done", action="store_true")
+    parser.add_argument("--settings", action="store_true", help="open the Settings window")
     parser.add_argument("--voice-file", default="", help=argparse.SUPPRESS)  # tests: a wav, not the mic
     parser.add_argument(
         "--workspace",
@@ -606,21 +649,38 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    keys.take_from_environment()  # before any child process exists (INV-9)
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
+    instance = SingleInstance()
+    if not instance.acquire():
+        instance.ask(settings=args.settings)
+        return 0
+    if not keys.current()[0]:  # first run
+        SettingsDialog().exec()
+        if not keys.current()[0]:
+            instance.release()
+            return 0
+    if args.mode is None:
+        args.mode = preferences.load().mode
     token = secrets.token_urlsafe(32)
     fixture = start_fixture() if args.demo else None
     engine: subprocess.Popen[str] | None = None
     controller: Controller | None = None
     try:
-        engine, port = start_engine(token)
+        engine, port = start_engine(token, keys.current()[0])
         link = Link(port, token)
         audit = AuditLog(Path.home() / ".updraft" / "audit")
         controller = Controller(app, args, link, audit)
+        instance.listen(controller.show_for_typing, controller.open_settings)
+        if args.settings:
+            QTimer.singleShot(0, controller.open_settings)
         link.send(p.SessionStart(session_id=uuid.uuid4().hex, mode=args.mode))
         controller.shell.show_bar()
-        keys = controller.hotkey.name
-        ready = f"Hold {keys} and speak, or type here." if keys else "Click the box and tell me what to do."
+        hotkey = controller.hotkey.name
+        ready = (
+            f"Hold {hotkey} and speak, or type here." if hotkey else "Click the box and tell me what to do."
+        )
         hint = ready if controller.drive else "Watch-only: I will only suggest."
         controller.message(hint)
         if args.task:
@@ -640,6 +700,8 @@ def main(argv: list[str] | None = None) -> int:
         return int(app.exec())
     except (RuntimeError, OSError) as exc:  # GuardError, ShellError and OverlayError are RuntimeErrors
         print(f"Updraft could not start: {exc}", file=sys.stderr)
+        if launch.frozen():  # there is no console to read that in
+            QMessageBox.critical(None, "Updraft", f"Updraft could not start: {exc}")
         return 1
     finally:
         if controller is not None:
@@ -648,6 +710,13 @@ def main(argv: list[str] | None = None) -> int:
             engine.terminate()
         if fixture is not None:
             fixture.terminate()
+        instance.release()
+        if controller is not None and controller.restart:
+            # Without --mode or --task: the new one takes its mode from Settings and repeats nothing.
+            subprocess.Popen(  # noqa: S603 - our own program, fixed argv
+                [*launch.app(), "--workspace", str(controller.workspace)],
+                env={**keys.for_restart(os.environ), "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+            )
 
 
 if __name__ == "__main__":

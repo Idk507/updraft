@@ -70,6 +70,11 @@ class NimClient:
             except httpx.HTTPError as exc:
                 failures.append(f"{model}: {type(exc).__name__}")
                 continue
+            if response.status_code in (401, 403):  # every model uses the same key: no point trying the next
+                raise ProviderError(
+                    "NVIDIA did not accept your API key. "
+                    "Open Settings from the Updraft icon in the tray to fix it."
+                )
             if response.status_code != 200:
                 failures.append(f"{model}: HTTP {response.status_code}")
                 continue

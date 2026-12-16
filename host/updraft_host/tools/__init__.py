@@ -31,6 +31,7 @@ KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse"})
 COMMAND_TIMEOUT_S = 90.0
 MAX_OUTPUT = 4000
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
+_PACKAGER_NAME = re.compile(r"^(_PYI|_MEI|PYINSTALLER)|^(QT_PLUGIN_PATH|QML2_IMPORT_PATH)$", re.IGNORECASE)
 _SECRET_VALUE = re.compile(r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bghp_\w{16,}|\bAKIA[A-Z0-9]{12,}")
 
 
@@ -41,7 +42,11 @@ def redact(text: str) -> str:
 
 def clean_env(env: Mapping[str, str]) -> dict[str, str]:
     """The environment a command gets: ours, without keys, tokens and passwords (INV-9)."""
-    return {name: value for name, value in env.items() if not _SECRET_NAME.search(name)}
+    return {
+        name: value
+        for name, value in env.items()
+        if not _SECRET_NAME.search(name) and not _PACKAGER_NAME.search(name)
+    }
 
 
 def _shorten(text: str) -> str:

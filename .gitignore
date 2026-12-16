@@ -29,3 +29,7 @@ CLAUDE.local.md
 
 # Benchmarks
 bench/runs/
+
+# Packaged app (packaging/build.ps1)
+/build/
+/dist/

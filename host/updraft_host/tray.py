@@ -29,13 +29,19 @@ def _icon() -> QIcon:
 
 
 class Tray:
-    def __init__(self, show: Callable[[], None], quit_app: Callable[[], None], hotkey: str) -> None:
+    def __init__(
+        self,
+        show: Callable[[], None],
+        settings: Callable[[], None],
+        quit_app: Callable[[], None],
+        hotkey: str,
+    ) -> None:
         self.available = QSystemTrayIcon.isSystemTrayAvailable()
         self._icon = QSystemTrayIcon(_icon())
         hint = f"Updraft. Hold {hotkey} to talk, tap it to type." if hotkey else "Updraft"
         self._icon.setToolTip(hint)
         self._menu = QMenu()
-        for label, action in (("Show Updraft", show), ("Quit Updraft", quit_app)):
+        for label, action in (("Show Updraft", show), ("Settings", settings), ("Quit Updraft", quit_app)):
             item = QAction(label, self._menu)
             item.triggered.connect(action)
             self._menu.addAction(item)
