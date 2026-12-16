@@ -1,5 +1,4 @@
-# Created 2026-12-15 from config.example.toml. Only the decide lane is measured (docs/models/nim-check-2026-12-15.md).
-# planner and ground are still the docs' candidate: every image probe 503'd or timed out, so re-run /nim-check.
+# Checked 2026-12-16 from the dev PC with a planning prompt and an image probe (both models answer in 1-3 s).
 # Keys are never stored here; they come from environment variables set by the host (INV-9).
 
 [providers.nim]
@@ -11,10 +10,12 @@ base_url = "http://127.0.0.1:11434/v1"
 
 [lanes.planner]
 provider = "nim"
-model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+model = "qwen/qwen4-35b-a3b"
+fallbacks = ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "thinkingmachines/inkling-2-mini"]
 supports_images = true
 max_tokens = 512
 temperature = 0.2
+timeout_s = 20
 
 [lanes.decide]
 provider = "nim"

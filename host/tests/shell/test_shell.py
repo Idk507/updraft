@@ -614,3 +614,17 @@ def test_inv3_the_stop_rectangle_handed_to_windows_is_in_physical_pixels(
             50 + round((box.bottom() + 1) * scale),
         )
     ]
+
+
+def test_inv7_qt_accepts_focus_for_the_bar_only_while_the_user_may_type(shell: OverlayShell) -> None:
+    """Regression: Qt's WindowDoesNotAcceptFocus stayed set, so clicking the bar never let the user type."""
+    from PySide6.QtCore import Qt
+
+    shell.show_bar()
+    handle = shell.bar.windowHandle()
+    flag = Qt.WindowType.WindowDoesNotAcceptFocus
+    assert handle.flags() & flag
+    shell.focus_bar()
+    assert not handle.flags() & flag
+    shell.start_session()
+    assert handle.flags() & flag

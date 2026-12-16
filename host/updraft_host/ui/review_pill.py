@@ -12,13 +12,15 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QShowEvent
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen, QShowEvent
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from updraft_host.ui import style
+from updraft_host.ui import style, theme
 
 MIN_TARGET = 32
+CORNER_RADIUS = 24
+MIN_WIDTH = 340
 DEFAULT_SECONDS = 5
 ARM_DELAY_S = 0.3  # Confirm ignores clicks for this long after the pill appears
 
@@ -30,6 +32,36 @@ class PillStrings:
     cancel: str = "Cancel"
     countdown: str = "Cancels in {seconds} s"
     cancelled_by_timeout: str = "Cancelled: no answer"
+
+
+class _CountdownRing(QWidget):
+    """How much of the review time is left, as an arc. Decorative: the label next to it says it in words."""
+
+    def __init__(self, total: int) -> None:
+        super().__init__()
+        self._total = max(1, total)
+        self._remaining = total
+        self.setFixedSize(16, 16)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_remaining(self, remaining: int) -> None:
+        self._remaining = remaining
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        t = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        circle = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        track = QColor(t.wait)
+        track.setAlphaF(0.22)
+        painter.setPen(QPen(track, 2.2))
+        painter.drawEllipse(circle)
+        arc = QPen(t.wait, 2.2)
+        arc.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(arc)
+        painter.drawArc(circle, 90 * 16, round(360 * 16 * self._remaining / self._total))
+        painter.end()
 
 
 class ReviewPill(QWidget):
@@ -57,36 +89,54 @@ class ReviewPill(QWidget):
         self._arm_delay_s = arm_delay_s
         self._shown_at = clock()
         self.setObjectName("reviewPill")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)  # for the rounded corners only
 
         self.title = QLabel(self._strings.title)
         self.title.setObjectName("pillTitle")
+        self.title.setProperty("muted", True)
+        self.title.setFont(theme.font(self.title.font(), 12, QFont.Weight.DemiBold))
         self.action = QLabel(action)
         self.action.setObjectName("pillAction")
+        self.action.setTextFormat(Qt.TextFormat.PlainText)  # agent text is data; never render it as markup
+        self.action.setFont(theme.font(self.action.font(), 16, QFont.Weight.DemiBold))
         self.action.setWordWrap(True)
+        # Set here, not on the window: an explicit window minimum would stop long labels from widening it.
+        self.action.setMinimumWidth(MIN_WIDTH - 40)
         self.countdown = QLabel()
         self.countdown.setObjectName("pillCountdown")
+        self.countdown.setProperty("muted", True)
+        self.countdown.setFont(theme.font(self.countdown.font(), 12))
+        self._ring = _CountdownRing(seconds)
 
-        self.confirm = QPushButton(self._strings.confirm)
+        self.confirm = theme.PillButton(self._strings.confirm, kind=theme.Kind.SOLID)
         self.confirm.setObjectName("pillConfirm")
-        self.cancel = QPushButton(self._strings.cancel)
+        self.cancel = theme.PillButton(self._strings.cancel, kind=theme.Kind.NEUTRAL)
         self.cancel.setObjectName("pillCancel")
-        for button in (self.confirm, self.cancel):
-            button.setMinimumHeight(MIN_TARGET)
         self.cancel.setDefault(True)
         self.cancel.setFocus(Qt.FocusReason.OtherFocusReason)
         self.confirm.clicked.connect(self._confirm)
         self.cancel.clicked.connect(lambda: self._cancel("user"))
 
+        timer_row = QHBoxLayout()
+        timer_row.setSpacing(8)
+        timer_row.addWidget(self._ring)
+        timer_row.addWidget(self.countdown, 1)
+
         buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(self.cancel)
-        buttons.addWidget(self.confirm)
+        buttons.setSpacing(2)  # each button already carries theme.RING_SPACE around its body
+        buttons.addWidget(self.cancel, 1)
+        buttons.addWidget(self.confirm, 1)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(8)
-        for widget in (self.title, self.action, self.countdown):
-            layout.addWidget(widget)
+        layout.setContentsMargins(20, 18, 20, 15)
+        layout.setSpacing(0)
+        layout.addWidget(self.title)
+        layout.addSpacing(6)
+        layout.addWidget(self.action)
+        layout.addSpacing(10)
+        layout.addLayout(timer_row)
+        layout.addSpacing(13)
+        buttons.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(buttons)
 
         style.apply(self)
@@ -115,6 +165,16 @@ class ReviewPill(QWidget):
         text = self._strings.countdown.format(seconds=self._remaining)
         self.countdown.setText(text)
         self.countdown.setAccessibleName(text)
+        self._ring.set_remaining(self._remaining)
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ApplicationPaletteChange:
+            style.apply(self)  # the user switched light, dark or high contrast while we were open
+            self.update()
+        return super().event(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        theme.paint_card(self, CORNER_RADIUS)
 
     def showEvent(self, event: QShowEvent) -> None:
         self._shown_at = self._clock()  # the stray-click guard counts from when the user can actually see it

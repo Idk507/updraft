@@ -237,6 +237,13 @@ class OverlayGuard(QObject):
         if allowed:
             bits &= ~w.WS_EX_NOACTIVATE
             remove |= w.WS_EX_NOACTIVATE
+        if self.cls is WindowClass.INTERACTIVE:
+            # Qt has its own copy of "this window never takes focus" and ignores activateWindow() while it is
+            # set, so it has to move together with WS_EX_NOACTIVATE or the user can never type in the bar.
+            handle = self.widget.windowHandle()
+            flag = Qt.WindowType.WindowDoesNotAcceptFocus
+            if handle is not None and bool(handle.flags() & flag) == allowed:
+                handle.setFlag(flag, not allowed)
         # LAYERED is added by Qt for translucent windows; adding it by hand to a window that never paints
         # through a layered surface would make it invisible, so only require it for PASSIVE.
         add = bits & ~(w.WS_EX_LAYERED if self.cls is WindowClass.INTERACTIVE else 0)

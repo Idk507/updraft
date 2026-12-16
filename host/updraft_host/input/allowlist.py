@@ -1,0 +1,98 @@
+"""Which app Updraft may act in (ADR 0006). Read-only Win32 lookups plus a pure matching rule."""
+
+from __future__ import annotations
+
+import ctypes
+import functools
+from collections.abc import Collection
+from ctypes import wintypes
+from dataclasses import dataclass
+from pathlib import PureWindowsPath
+
+FIXTURE = "fixture"
+FIXTURE_TITLE = "Updraft Fixture"
+DEFAULT_APPS = (FIXTURE, "notepad.exe")
+
+# Never allowed, whatever the command line says (ADR 0006, point 5).
+NEVER = frozenset(
+    {
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "outlook.exe", "olk.exe",
+        "thunderbird.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe",
+        "whatsapp.exe", "telegram.exe",
+        "systemsettings.exe", "control.exe", "explorer.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
+        "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "mintty.exe",
+        "code.exe", "claude.exe",
+    }
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class TargetWindow:
+    hwnd: int
+    pid: int
+    title: str
+    process: str
+
+
+def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
+    process = window.process.lower()
+    if not process or process in NEVER:
+        return False
+    entries = {a.lower() for a in apps}
+    if FIXTURE in entries and process in {"python.exe", "pythonw.exe"} and window.title == FIXTURE_TITLE:
+        return True
+    return process in entries
+
+
+@functools.cache
+def _libs() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]  # fmt: skip
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return user32, kernel32
+
+
+def process_name(pid: int) -> str:
+    """The exe file name of ``pid``, or "" if it cannot be read (which is never allowed)."""
+    _user32, kernel32 = _libs()
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buffer))
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return PureWindowsPath(buffer.value).name
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def foreground_window() -> TargetWindow | None:
+    user32, _kernel32 = _libs()
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD(0)
+    if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+        return None
+    title = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, title, len(title))
+    return TargetWindow(int(hwnd), int(pid.value), title.value, process_name(int(pid.value)))
+
+
+def bring_to_front(hwnd: int) -> bool:
+    user32, _kernel32 = _libs()
+    return bool(user32.SetForegroundWindow(wintypes.HWND(hwnd)))

@@ -1,42 +1,39 @@
-"""Shared widget styling. Every colour is a palette role, so light, dark and high-contrast follow the system.
+"""Shared stylesheet for the parts of the chrome that Qt draws itself (labels and the text field).
 
-Why a stylesheet at all: the native Fusion focus ring is hard to see on default buttons, and the QA matrix
-(`updraft_host.ui.qa`) fails any control that looks identical when focused. A 2 px ring in the palette's
-highlight colour is visible in every theme and is the one place the focus look is defined.
+Colours come from `updraft_host.ui.theme`: a light or dark token set chosen from the palette, or plain
+palette roles in a high-contrast theme. Buttons are not styled here; `theme.PillButton` paints them,
+including its focus ring. No colour literals in this file.
 
-No colour literals here. If a design needs one, add a palette role in the theme code instead.
+Widgets that call `apply` must call it again on `QEvent.ApplicationPaletteChange`, so a theme switch is live.
 """
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import QWidget
 
-STYLESHEET = """
-QPushButton {
-    background: palette(button);
-    color: palette(button-text);
-    border: 1px solid palette(mid);
-    border-radius: 6px;
-    padding: 4px 12px;
-    outline: none;
-}
-QPushButton:hover { border-color: palette(highlight); }
-QPushButton:pressed { background: palette(midlight); }
-QPushButton:checked { border: 2px solid palette(highlight); }
-QPushButton:focus { border: 2px solid palette(highlight); }
-QPushButton:disabled { color: palette(placeholder-text); }
-QLineEdit {
-    background: palette(base);
-    color: palette(text);
-    border: 1px solid palette(mid);
-    border-radius: 6px;
-    padding: 4px 8px;
-    selection-background-color: palette(highlight);
-    selection-color: palette(highlighted-text);
-}
-QLineEdit:focus { border: 2px solid palette(highlight); }
+from updraft_host.ui import theme
+
+
+def stylesheet(t: theme.Tokens) -> str:
+    return f"""
+QLabel {{ color: {t.text.name()}; background: transparent; }}
+QLabel[muted="true"] {{ color: {t.muted.name()}; }}
+QLineEdit {{
+    background: {t.field.name()};
+    color: {t.text.name()};
+    placeholder-text-color: {t.muted.name()};
+    border: 2px solid {t.field.name()};
+    border-radius: 19px;
+    padding: 0px 14px;
+    selection-background-color: {t.ring.name()};
+    selection-color: {t.surface.name()};
+}}
+QLineEdit:focus {{ border: 2px solid {t.ring.name()}; }}
+QLineEdit:disabled {{ color: {t.muted.name()}; }}
 """
 
 
 def apply(widget: QWidget) -> None:
-    widget.setStyleSheet(STYLESHEET)
+    sheet = stylesheet(theme.current())
+    if widget.styleSheet() != sheet:
+        widget.setStyleSheet(sheet)

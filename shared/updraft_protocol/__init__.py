@@ -1,0 +1,41 @@
+"""Protocol v1: the only seam between the Updraft host and engine. Spec: docs/protocol/protocol-v1.md."""
+
+from updraft_protocol.messages import (
+    ActionResult,
+    Actions,
+    Command,
+    ConfirmReply,
+    ConfirmRequest,
+    Element,
+    Envelope,
+    ErrorMsg,
+    Say,
+    SessionStart,
+    State,
+    TextInput,
+    UiaSnapshot,
+    UserInterrupt,
+    WindowInfo,
+    decode,
+    encode,
+)
+
+__all__ = [
+    "ActionResult",
+    "Actions",
+    "Command",
+    "ConfirmReply",
+    "ConfirmRequest",
+    "Element",
+    "Envelope",
+    "ErrorMsg",
+    "Say",
+    "SessionStart",
+    "State",
+    "TextInput",
+    "UiaSnapshot",
+    "UserInterrupt",
+    "WindowInfo",
+    "decode",
+    "encode",
+]

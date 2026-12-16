@@ -84,8 +84,10 @@ uv run python -m updraft.tools.nim_check      # list NIM models and measure late
 
 ## Dev-machine safety (Claude Code must follow these)
 
-- Never run the host in **Drive** mode, or any live benchmark, on the host desktop; use Watch-only here.
-  Drive mode and live benchmarks run only inside the Hyper-V test VM.
+- Watch-only is the default on this PC. **Drive** mode is allowed here (owner's decision, ADR 0006: no VM yet)
+  only against allowlisted apps (default: the fixture app and Notepad), with the guard process running and the
+  audit log on. Never point it at browsers, mail, chat, banking, Settings, terminals, Explorer or admin tools.
+  Live benchmark suites still run only inside a test VM.
 - Never read or print `.env`, `secrets/`, certificates or keys. Use placeholder keys in tests.
 - Do not weaken hooks, permissions or safety invariants to make a test pass; ask the user.
 - Prefer reversible edits; never force-push, `git reset --hard`, or delete outside build folders.
