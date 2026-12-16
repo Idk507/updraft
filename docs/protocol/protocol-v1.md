@@ -78,3 +78,9 @@ app is bound for clicking.
 `text.input` gains `source`: `typed` (default) or `voice`. A `voice` task never resumes a paused task, and its text
 does not count as user-typed for any safety rule, in the engine and again in the host. `audio.chunk` stays reserved
 for streaming ASR and is not sent.
+
+### Additive: `system_info` (2026-12-16)
+
+`actions.commands[].kind` gains `system_info {topic}` where `topic` is `performance` or `storage`. A read-only report
+about the laptop, produced by the host from a fixed script or a folder scan; the model supplies nothing but the topic.
+Verdict `allow` (R0), or `confirm` once the task is tainted. Its `action.result.output` is untrusted, like any tool output.

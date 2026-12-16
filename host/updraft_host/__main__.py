@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import os
 import queue
 import secrets
@@ -115,6 +116,7 @@ class Controller(QObject):
     guard_died = Signal()
     executed = Signal(int, object, str, str, str)  # run id, Command, status, detail, output
     snapshot_ready = Signal(int, object, str)  # run id, UiaSnapshot or None, error
+    progressed = Signal(int, str)  # run id, what a long command is doing
 
     def __init__(self, app: QApplication, args: argparse.Namespace, link: Link, audit: AuditLog) -> None:
         super().__init__()
@@ -142,6 +144,7 @@ class Controller(QObject):
         self.guard_died.connect(self.on_guard_died)
         self.executed.connect(self.on_executed)
         self.snapshot_ready.connect(self.on_snapshot)
+        self.progressed.connect(self.on_progress)
         link.received.connect(self.on_message)
         link.lost.connect(self.on_engine_lost)
         self.shell.command_submitted.connect(self.on_task)
@@ -419,8 +422,16 @@ class Controller(QObject):
         seconds = TOOL_REVIEW_S if command.kind in TOOL_KINDS else 8
         self.shell.request_review(summary, command.cid, seconds=seconds)
 
-    def tools(self, check_running: Callable[[], None] = lambda: None) -> ToolRunner:
-        return ToolRunner(self.workspace, check_running)
+    def tools(
+        self,
+        check_running: Callable[[], None] = lambda: None,
+        progress: Callable[[str], None] = lambda _: None,
+    ) -> ToolRunner:
+        return ToolRunner(self.workspace, check_running, progress=progress)
+
+    def on_progress(self, run: int, line: str) -> None:
+        if run == self.run_id and self.running:  # a command's output: shown, never logged
+            self.message(line, log=False)
 
     def execute(self, command: p.Command, *, approved: bool = False) -> None:
         run, target = self.run_id, self.target
@@ -434,7 +445,8 @@ class Controller(QObject):
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
                 if command.kind in TOOL_KINDS:
-                    output = self.tools(gate.check_running).run(command, approved=approved)
+                    report = functools.partial(self.progressed.emit, run)
+                    output = self.tools(gate.check_running, report).run(command, approved=approved)
                 elif target is None:
                     raise Precondition("no app is open for clicking or typing")
                 else:
@@ -456,7 +468,7 @@ class Controller(QObject):
         if run != self.run_id or not self.running:
             return
         self.pending.pop(command.cid, None)
-        if command.kind in ("browse", "shell") and status in ("ok", "precondition_failed"):
+        if command.kind in ("browse", "shell", "system_info") and status in ("ok", "precondition_failed"):
             self.tainted = True  # a web page or a command's output is now in the planner's context
         self.link.send(
             p.ActionResult(ref=command.cid, status=status, error=detail or None, output=output or None)  # type: ignore[arg-type]

@@ -55,6 +55,17 @@ MAX_COMMAND_LINES = 12
 # Characters that make a command look different from what it is: controls, bidi overrides, zero-width marks,
 # Unicode line separators, and a bare carriage return.
 HIDING_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+SYSTEM_TOPICS = frozenset({"performance", "storage"})
+# INV-9: ways a command can read the saved API key or Updraft's own settings. Refused outright, so there is no
+# card to approve by mistake. Second line of defence: the key is also kept out of every command's environment.
+STORED_SECRETS = re.compile(
+    r"\b(cmdkey|vaultcmd|CredRead\w*|CredEnumerate\w*|Get-StoredCredential|PasswordVault|keyring|win32cred)\b"
+    r"|NVIDIA_API_KEY"
+    r"|\bupdraf~\d"  # the folder's 8.3 short name
+    r"|\.upd\w*[*?]"  # a wildcard that would match the folder
+    r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
+    re.IGNORECASE,
+)
 KNOWN_APPS = frozenset({"vscode", "chrome", "notepad", "calculator", "paint", "explorer"})
 _ORDER: dict[Verdict, int] = {"allow": 0, "confirm": 1, "deny": 2}
 
@@ -101,6 +112,8 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
     """
     args = command.args
     match command.kind:
+        case "system_info":
+            return f"Look at this laptop's {args.get('topic', '')} (reads only)"
         case "shell":
             return "Run in the terminal:\n" + _wrapped(str(args.get("command", "")))
         case "write_file":
@@ -141,8 +154,18 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
     args = command.args
     read_first = "it has read a web page during this task, so it asks before doing anything"
     match command.kind:
+        case "system_info":
+            if str(args.get("topic", "")) not in SYSTEM_TOPICS:
+                return _result(command, "deny", "R2", "there is no such report about the laptop")
+            if tainted:
+                return _result(command, "confirm", "R0", read_first)
+            return _result(command, "allow", "R0", "a read-only report about this laptop")
         case "shell":
             line = str(args.get("command", ""))
+            if STORED_SECRETS.search(line):
+                return _result(
+                    command, "deny", "R2", "this could read your saved API key or Updraft's own settings"
+                )
             if not line.strip() or len(line) > MAX_COMMAND:
                 return _result(command, "deny", "R2", f"a command must be 1 to {MAX_COMMAND} characters")
             if HIDING_CHARACTERS.search(line) or line.count("\n") >= MAX_COMMAND_LINES:
@@ -156,6 +179,10 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             return _result(command, "confirm", "R2", "a terminal command that may change something")
         case "write_file" | "make_folder":
             path = str(args.get("path", ""))
+            if STORED_SECRETS.search(path):
+                return _result(
+                    command, "deny", "R2", "Updraft's own settings are not something it may change"
+                )
             if not path.strip() or len(str(args.get("content", ""))) > MAX_FILE:
                 return _result(command, "deny", "R2", "there is no path, or the file is far too big")
             if tainted:
@@ -206,7 +233,7 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
         return _result(command, "allow", "R0", "no action")
     if kind == "browse":
         return _review_tool(command, tainted, task)
-    if kind in {"shell", "write_file", "make_folder", "open_app"}:
+    if kind in {"shell", "write_file", "make_folder", "open_app", "system_info"}:
         return _review_tool(command, tainted, task)
 
     if kind == "press":

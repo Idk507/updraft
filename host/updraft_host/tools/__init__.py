@@ -18,17 +18,20 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 from updraft_protocol import Command
-from updraft_protocol.rules import KNOWN_APPS
+from updraft_protocol.rules import HIDING_CHARACTERS, KNOWN_APPS
 
 from updraft_host.input.executor import Precondition
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser
+from updraft_host.tools import browser, system
 from updraft_host.tools.job import Job
 
-KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse"})
-COMMAND_TIMEOUT_S = 90.0
+KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse", "system_info"})
+COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
+APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
+MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
 MAX_OUTPUT = 4000
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
 _PACKAGER_NAME = re.compile(r"^(_PYI|_MEI|PYINSTALLER)|^(QT_PLUGIN_PATH|QML2_IMPORT_PATH)$", re.IGNORECASE)
@@ -111,6 +114,10 @@ class ToolRunner:
     workspace: Path
     check_running: Callable[[], None]
     timeout_s: float = COMMAND_TIMEOUT_S
+    approved_timeout_s: float = APPROVED_TIMEOUT_S
+    progress: Callable[[str], None] = lambda _line: (
+        None
+    )  # told what a running command is doing, about once a second
 
     def resolve(self, path: str) -> Path:
         return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
@@ -148,8 +155,10 @@ class ToolRunner:
         args = command.args
         try:
             match command.kind:
+                case "system_info":
+                    return _shorten(system.report(str(args.get("topic", "")), self.check_running))
                 case "shell":
-                    return self._shell(str(args["command"]))
+                    return self._shell(str(args["command"]), approved)
                 case "make_folder":
                     folder = self.resolve(str(args["path"]))
                     folder.mkdir(parents=True, exist_ok=True)
@@ -197,36 +206,88 @@ class ToolRunner:
         os.startfile(link)  # noqa: S606 - the user confirmed this app by name
         return f"opened {link.stem}"
 
-    def _shell(self, line: str) -> str:
+    def _shell(self, line: str, approved: bool) -> str:
         shell = shutil.which("pwsh") or shutil.which("powershell")
         if shell is None:
             raise Precondition("PowerShell is not available")
-        with tempfile.TemporaryFile() as out:
-            process = subprocess.Popen(  # noqa: S603 - running the approved command is the feature
-                [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line],
-                cwd=self.workspace,
-                env={**clean_env(os.environ), "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"},
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            job = Job.around(process)  # so that a stop also reaches programs the command started
-            deadline = time.monotonic() + self.timeout_s
-            try:
-                while process.poll() is None:
-                    self.check_running()
-                    if time.monotonic() > deadline:
-                        raise Precondition(f"the command was still running after {self.timeout_s:.0f} s")
-                    time.sleep(0.05)
-            except BaseException:
-                job.kill()
-                _kill_tree(process)
-                raise
-            finally:
-                job.close()
-            out.seek(0)
-            text = _shorten(out.read().decode("utf-8", errors="replace"))
+        limit = self.approved_timeout_s if approved else self.timeout_s
+        # Opened twice: the command writes through one handle and we read its progress through the other.
+        descriptor, name = tempfile.mkstemp(prefix="updraft-", suffix=".out")
+        job: Job | None = None
+        try:
+            with os.fdopen(descriptor, "wb") as out, open(name, "rb") as tail:
+                process = subprocess.Popen(  # noqa: S603 - running the approved command is the feature
+                    [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line],
+                    cwd=self.workspace,
+                    env={**clean_env(os.environ), "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                job = Job.around(process)  # so that a stop also reaches programs the command started
+                started = time.monotonic()
+                report_at = started + 2
+                try:
+                    while process.poll() is None:
+                        self.check_running()
+                        now = time.monotonic()
+                        if now - started > limit:
+                            raise Precondition(f"the command was still running after {limit:.0f} s")
+                        if now >= report_at:
+                            report_at = now + 1
+                            size = os.fstat(tail.fileno()).st_size
+                            if size > MAX_OUTPUT_BYTES:
+                                raise Precondition("the command printed too much and was stopped")
+                            self.progress(_progress_line(tail, size, now - started))
+                        time.sleep(0.05)
+                except BaseException:
+                    job.kill()
+                    _kill_tree(process)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(5)
+                    raise
+                size = os.fstat(tail.fileno()).st_size
+                keep = 200_000
+                tail.seek(0)
+                data = tail.read(keep)
+                if size > keep:
+                    tail.seek(max(keep, size - keep))
+                    data += b"\n...\n" + tail.read(keep)
+                text = _shorten(data.decode("utf-8", errors="replace"))
+        finally:
+            _discard(name, job)
         if process.returncode != 0:
             raise Precondition(f"the command failed (exit code {process.returncode}):\n{text}")
         return text or "(the command finished and printed nothing)"
+
+
+def _discard(name: str, job: Job | None) -> None:
+    """Delete a command's output file. If that fails, something the command left running still writes to it,
+    with nobody watching how much: stop it. A program it opened that does not use our output is left alone."""
+    try:
+        os.remove(name)
+    except OSError:
+        if job is not None:
+            job.kill()
+        for _ in range(20):
+            time.sleep(0.05)
+            with contextlib.suppress(OSError):
+                os.remove(name)
+                break
+    finally:
+        if job is not None:
+            job.close()
+
+
+def _progress_line(tail: IO[bytes], size: int, seconds: float) -> str:
+    window = 4096
+    tail.seek(max(0, size - window))
+    text = tail.read(window).decode("utf-8", errors="replace").replace("\r", "\n")
+    if size > window:  # the first line is cut off, and half a key would no longer look like a key
+        text = text.partition("\n")[2]
+    lines = HIDING_CHARACTERS.sub("", redact(text)).split("\n")
+    last = next((" ".join(line.split()) for line in reversed(lines) if line.strip()), "")
+    minutes, rest = divmod(int(seconds), 60)
+    clock = f"{minutes}m {rest:02d}s" if minutes else f"{rest}s"
+    return f"Running for {clock}" + (f": {last[:160]}" if last else "...")

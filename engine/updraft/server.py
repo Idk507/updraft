@@ -138,7 +138,7 @@ class Session:
             typed = "" if self.voice else task
             review = gate.review(step.command, snapshot, typed, tainted=self.tainted)
             command = review.command
-            if command.kind in {"browse", "shell"}:
+            if command.kind in {"browse", "shell", "system_info"}:
                 self._reading.add(command.cid)
             if command.kind == "done":
                 await self._finish(step.say)

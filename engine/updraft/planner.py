@@ -22,10 +22,17 @@ Reply with exactly ONE JSON object and nothing else. Always include "say" (a sho
 and "kind". The kinds and their fields:
 
 Tools. Prefer these whenever they can do the job:
+- {"kind":"system_info","topic":"performance"}  why the laptop is slow: CPU, memory, disk, battery and
+  the heaviest programs. Read-only, no permission needed. Use it instead of a shell command.
+- {"kind":"system_info","topic":"storage"}  what is using the disk space: free space and the biggest folders.
+  Read-only, no permission needed. Use it instead of a shell command. After either report, answer with done,
+  in plain words, with the numbers.
 - {"kind":"make_folder","path":"demo"}  create a folder inside your work folder
 - {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file in your work folder
 - {"kind":"shell","command":"python demo/hello.py"}  run ONE PowerShell command, starting in your work folder.
-  You get its output back. Keep it under 800 characters. To create files or folders use the two kinds above.
+  You get its output back. Keep it under 800 characters. To create files or folders use make_folder
+  and write_file.
+  A command may run for several minutes, so downloads such as "docker pull nginx" are fine in one step.
 - {"kind":"open_app","app":"vscode","path":"demo"}  open an app. app is one of vscode, chrome, notepad,
   calculator, paint, explorer, or the name of another installed app. "path" is optional: a file or folder.
 - {"kind":"browse","query":"weather in Chennai today"}  search the web in Chrome and get the page text back
@@ -111,6 +118,8 @@ def parse(answer: str, cid: str) -> Step:
         args = {"path": str(data.get("path") or "")}
     elif kind == "open_app":
         args = {"app": str(data.get("app") or "").strip().lower(), "path": str(data.get("path") or "")}
+    elif kind == "system_info":
+        args = {"topic": str(data.get("topic") or "").strip().lower()}
     elif kind == "browse":
         args = {"query": str(data.get("query") or ""), "url": str(data.get("url") or "")}
     target = data.get("target")

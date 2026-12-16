@@ -5,7 +5,7 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 ## Phases
 
 - [ ] 0. Evals
-- [ ] 1. Ask my laptop
+- [x] 1. Ask my laptop
 - [ ] 2. New look
 - [ ] 3. Computer use in any app
 - [ ] 4. Eyes
@@ -22,5 +22,8 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-16: phase 1. `system_info` tool (performance, storage) without a Confirm card: 10/10 diagnostic questions answered
+  on the owner's laptop. Confirmed commands may run 15 min with live progress; a 5-minute command completed. Stored-key deny rule.
+  Not yet tried: a real large `docker pull`.
 - 2026-12-16: researched Sky/Skydive, Cowork, Hermes, OpenClaw; wrote the next-phase proposal, ADR 0010 and 0011 (both
   proposed), the `ui-design` and `adlc` skills, the `ui-designer` and `agent-evaluator` agents. Pushed to GitHub.

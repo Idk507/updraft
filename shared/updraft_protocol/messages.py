@@ -69,7 +69,7 @@ class UiaSnapshot(_Body):
 Verdict = Literal["allow", "confirm", "deny"]
 CommandKind = Literal[
     "click", "double_click", "type", "press", "scroll", "done",
-    "shell", "write_file", "make_folder", "open_app", "browse",
+    "shell", "write_file", "make_folder", "open_app", "browse", "system_info",
 ]  # fmt: skip
 
 
