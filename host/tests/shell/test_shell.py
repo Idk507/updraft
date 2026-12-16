@@ -628,3 +628,14 @@ def test_inv7_qt_accepts_focus_for_the_bar_only_while_the_user_may_type(shell: O
     assert not handle.flags() & flag
     shell.start_session()
     assert handle.flags() & flag
+
+
+def test_inv7_giving_focus_back_restores_qts_no_focus_flag(shell: OverlayShell) -> None:
+    from PySide6.QtCore import Qt
+
+    shell.show_bar()
+    handle = shell.bar.windowHandle()
+    shell.focus_bar()
+    shell.release_bar_focus()
+    assert handle.flags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert not shell.bar_guard.activation_allowed
