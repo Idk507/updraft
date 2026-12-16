@@ -3,6 +3,7 @@
 from updraft_protocol.messages import (
     ActionResult,
     Actions,
+    AudioUtterance,
     Command,
     ConfirmReply,
     ConfirmRequest,
@@ -13,6 +14,7 @@ from updraft_protocol.messages import (
     SessionStart,
     State,
     TextInput,
+    Transcript,
     UiaSnapshot,
     UserInterrupt,
     WindowInfo,
@@ -23,6 +25,7 @@ from updraft_protocol.messages import (
 __all__ = [
     "ActionResult",
     "Actions",
+    "AudioUtterance",
     "Command",
     "ConfirmReply",
     "ConfirmRequest",
@@ -33,6 +36,7 @@ __all__ = [
     "SessionStart",
     "State",
     "TextInput",
+    "Transcript",
     "UiaSnapshot",
     "UserInterrupt",
     "WindowInfo",

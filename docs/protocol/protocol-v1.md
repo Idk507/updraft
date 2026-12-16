@@ -67,3 +67,14 @@ Additive within v1. `actions.commands[].kind` gains `shell {command}`, `write_fi
 string (what the tool printed or read; untrusted data for the planner). A command with `verdict: "deny"` may be sent
 so the host can audit it; the host never runs it. A `uia.snapshot` with `window.hwnd = 0` and no elements means no
 app is bound for clicking.
+
+## Additions for push-to-talk (2026-12-16, ADR 0007)
+
+| Message | Direction | Fields |
+| --- | --- | --- |
+| `audio.utterance` | host -> engine | `utterance_id`, `pcm16_b64` (one whole recording, 16-bit mono), `sample_rate` (default 16000) |
+| `transcript` | engine -> host | `utterance_id`, `text`, `error` (safe to show, or null). Exactly one per utterance |
+
+`text.input` gains `source`: `typed` (default) or `voice`. A `voice` task never resumes a paused task, and its text
+does not count as user-typed for any safety rule, in the engine and again in the host. `audio.chunk` stays reserved
+for streaming ASR and is not sent.

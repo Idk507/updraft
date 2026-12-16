@@ -28,10 +28,22 @@ provider = "nim"
 model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 supports_images = true
 
+# Push-to-talk speech to text, on the same NVIDIA key as the planner. Tried in this order.
+# Measured from the dev PC on 2026-12-16 with Indian-English clips: whisper 0.36 s median, parakeet 0.28 s;
+# whisper got more words right and also handled Hindi.
 [speech]
-provider = "riva"                       # riva | faster_whisper
 server = "grpc.nvcf.nvidia.com:443"
-asr_function_id = "<function-id from the ASR model's API page on build.nvidia.com>"
+api_key_env = "NVIDIA_API_KEY"
+timeout_s = 10
+
+[[speech.models]]
+name = "whisper-large-v3"
+function_id = "b702f636-f60c-4a3d-a6f4-f3568c13bd7d"
+language = "multi"
+
+[[speech.models]]
+name = "parakeet-1.1b-rnnt-multilingual"
+function_id = "71203149-d3b7-4460-8231-1be2543a1fca"
 language = "en-US"
 
 [budget]

@@ -31,16 +31,21 @@ from updraft_protocol import rules
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
+from updraft_host.audio import Microphone, Recorder, WavFile
 from updraft_host.audit import AuditLog
 from updraft_host.guard.client import GuardClient, GuardError
+from updraft_host.hotkey import Hotkey
 from updraft_host.input import allowlist
 from updraft_host.input.executor import Executor, Precondition
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.overlay import winapi
-from updraft_host.shell import OverlayShell, ShellError
+from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner
+from updraft_host.tray import Tray
+from updraft_host.ui.command_bar import BarState
 from updraft_host.uia.live import LiveUia
+from updraft_host.voice import Voice
 
 SETTLE_MS = 800  # let the user's hand leave the mouse or keyboard before the guard starts watching
 AFTER_ACTION_MS = 700  # let the app react before the next snapshot
@@ -115,7 +120,9 @@ class Controller(QObject):
         self.target: allowlist.TargetWindow | None = None
         self.run_id = 0  # bumped by every stop or new task; late results from an older run are dropped
         self.running = False
+        self.starting = False  # a task was accepted and begins after SETTLE_MS
         self.task = ""
+        self.spoken = False  # the current task came from the microphone
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
         self.snapshot: p.UiaSnapshot = NO_APP
@@ -140,14 +147,78 @@ class Controller(QObject):
         with contextlib.suppress(TypeError, RuntimeError):
             self.shell.bar.minimize_requested.connect(self.on_close_requested)
 
+        recorder: Recorder = WavFile(Path(args.voice_file)) if args.voice_file else Microphone()
+        self.voice = Voice(self, recorder, audit)
+        self.shell.stop_requested.connect(self.voice.cancel)
+        self.shell.bar.mic.toggled.connect(self.on_mic)
+        self.hotkey = Hotkey()
+        self.hotkey.pressed.connect(self.voice.on_press)
+        self.hotkey.released.connect(self.voice.on_release)
+        self.tray = Tray(self.show_for_typing, self.quit, self.hotkey.name)
+
         self.tracker = QTimer(self)
         self.tracker.setInterval(250)
         self.tracker.timeout.connect(self.track)
         self.tracker.start()
 
-    def message(self, text: str) -> None:
+    # ---- what voice and the tray need (see updraft_host.voice.Host) -----------------------------------
+
+    def review_pending(self) -> bool:
+        return self.shell.activity is Activity.AWAITING_REVIEW
+
+    def send(self, body: p.messages.Body) -> None:
+        self.link.send(body)
+
+    def spoken_task(self, text: str) -> None:
+        self.on_task(text, source="voice")
+        self.message(f'You said: "{text}"', log=False)
+
+    def show_listening(self, state: str) -> None:
+        bar = self.shell.bar
+        bar.mic.blockSignals(True)
+        bar.mic.setChecked(state == "listening")
+        bar.mic.blockSignals(False)
+        if state == "off":
+            if bar.state in (BarState.LISTENING, BarState.THINKING):
+                paused = self.shell.activity is Activity.PAUSED
+                bar.set_state(BarState.PAUSED if paused else BarState.IDLE)
+            return
+        self.ensure_bar()
+        bar.set_answer("")
+        bar.set_state(BarState.LISTENING if state == "listening" else BarState.THINKING)
+
+    def ensure_bar(self) -> bool:
+        try:
+            if self.shell.is_blocked:
+                self.shell.recover()
+            if not self.shell.bar.isVisible():
+                self.shell.show_bar()
+        except ShellError as exc:
+            print(f"updraft: the bar cannot be shown: {exc}", flush=True)
+            return False
+        return True
+
+    def show_for_typing(self) -> None:
+        if not self.ensure_bar() or self.running or self.review_pending():
+            return
+        with contextlib.suppress(ShellError):
+            self.shell.focus_bar()
+
+    def on_mic(self, checked: bool) -> None:
+        if checked:
+            self.voice.start()
+        else:
+            self.voice.finish()
+
+    def quit(self) -> None:
+        if self.running:
+            self.interrupt("stop_button", "Stopped.")
+        self.app.quit()
+
+    def message(self, text: str, *, log: bool = True) -> None:
         self.shell.bar.set_message(text)
-        print(f"updraft: {text}", flush=True)
+        if log:  # what the user said out loud is shown, never logged
+            print(f"updraft: {text}", flush=True)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.MouseButtonPress and not self.running:
@@ -164,7 +235,7 @@ class Controller(QObject):
 
     # ---- a task -------------------------------------------------------------------------------------
 
-    def on_task(self, text: str) -> None:
+    def on_task(self, text: str, source: str = "typed") -> None:
         if self.running:
             return
         if self.shell.is_blocked:
@@ -173,23 +244,32 @@ class Controller(QObject):
             except ShellError as exc:
                 self.message(f"I cannot start safely: {exc}")
                 return
+        if not self.ensure_bar():  # Stop must be on screen before anything runs
+            return
+        if source == "typed":
+            self.voice.cancel()
         self.run_id += 1
-        resume = text.strip().lower() in {"continue", "resume"} and bool(self.task)
+        word = text.strip().strip(".!").lower()
+        resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
         if not resume:
-            self.task, self.tainted = text, False
+            self.task, self.tainted, self.spoken = text, False, source == "voice"
         target = self.target
-        self.audit.write("task", "user", app=target.process if target else None, mode=self.args.mode)
+        self.audit.write(
+            "task", "user", app=target.process if target else None, mode=self.args.mode, source=source
+        )
         if target is not None:
             allowlist.bring_to_front(target.hwnd)
         self.shell.bar.set_answer("")
         self.shell.release_bar_focus()
         self.message("Starting...")
         run = self.run_id
-        QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text))
+        self.starting = True
+        QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text, source))
 
-    def begin(self, run: int, text: str) -> None:
+    def begin(self, run: int, text: str, source: str) -> None:
         if run != self.run_id:
             return
+        self.starting = False
         try:
             if self.drive:
                 self.shell.start_session()
@@ -201,7 +281,7 @@ class Controller(QObject):
             return
         self.running = True
         self.pending = {}
-        self.link.send(p.TextInput(text=text))
+        self.link.send(p.TextInput(text=text, source=source))  # type: ignore[arg-type]
         self.take_snapshot()
 
     def take_snapshot(self) -> None:
@@ -238,6 +318,9 @@ class Controller(QObject):
     # ---- messages from the engine -------------------------------------------------------------------
 
     def on_message(self, body: Any) -> None:
+        if isinstance(body, p.Transcript):  # arrives while nothing is running
+            self.voice.on_transcript(body)
+            return
         if not self.running:
             return
         match body:
@@ -255,7 +338,8 @@ class Controller(QObject):
 
     def check(self, command: p.Command) -> tuple[p.Command, str]:
         """The host's own verdict (INV-4). The engine's can make it stricter, never looser."""
-        review = rules.review(command, self.snapshot, self.task, tainted=self.tainted)
+        typed = "" if self.spoken else self.task  # a transcript never counts as something the user typed
+        review = rules.review(command, self.snapshot, typed, tainted=self.tainted)
         verdict = rules.stricter(command.verdict, review.command.verdict)
         reason = review.reason
         if command.kind in TOOL_KINDS and verdict == "allow":
@@ -405,6 +489,7 @@ class Controller(QObject):
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
         was_running = self.running
         self.run_id += 1
+        self.starting = False
         self.running = False  # before anything that can re-enter through a signal
         self.pending = {}
         winapi.set_pause_event()
@@ -430,7 +515,10 @@ class Controller(QObject):
             self.interrupt("hotkey", "I can no longer see your mouse and keyboard, so I stopped. Restart me.")
             return
         kind = reason if reason in words else "hotkey"
+        if reason == "esc_esc":
+            self.voice.cancel()
         self.interrupt(kind, f"Paused because {words.get(reason, reason)}. Type continue to carry on.")
+        self.voice.refresh()  # pressing the talk keys pauses a running task; keep showing "Listening"
 
     def on_guard_died(self) -> None:
         winapi.set_pause_event()
@@ -446,8 +534,14 @@ class Controller(QObject):
         self.interrupt("stop_button", "I lost the connection to the planner. Please restart Updraft.")
 
     def on_close_requested(self) -> None:
-        if not self.running:
+        if self.running or self.review_pending():
+            return
+        self.voice.cancel()
+        if not self.tray.available:
             self.app.quit()
+            return
+        self.shell.end_session()
+        self.shell.hide_bar()
 
     def finish_exit(self, *, failed: bool) -> None:
         if self.args.exit_when_done:
@@ -456,6 +550,9 @@ class Controller(QObject):
     def shutdown(self) -> None:
         self.running = False
         self.tracker.stop()
+        self.voice.cancel()
+        self.hotkey.close()
+        self.tray.close()
         winapi.set_pause_event()
         self.shell.close()
         self.guard.close()
@@ -501,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="open the fixture app as something to try it on")
     parser.add_argument("--task", default="", help="start this task straight away")
     parser.add_argument("--exit-when-done", action="store_true")
+    parser.add_argument("--voice-file", default="", help=argparse.SUPPRESS)  # tests: a wav, not the mic
     parser.add_argument(
         "--workspace",
         default=str(Path.home() / "UpdraftWorkspace"),
@@ -521,11 +619,9 @@ def main(argv: list[str] | None = None) -> int:
         controller = Controller(app, args, link, audit)
         link.send(p.SessionStart(session_id=uuid.uuid4().hex, mode=args.mode))
         controller.shell.show_bar()
-        hint = (
-            "Click the box and tell me what to do."
-            if controller.drive
-            else "Watch-only: I will only suggest."
-        )
+        keys = controller.hotkey.name
+        ready = f"Hold {keys} and speak, or type here." if keys else "Click the box and tell me what to do."
+        hint = ready if controller.drive else "Watch-only: I will only suggest."
         controller.message(hint)
         if args.task:
             ctl, deadline = controller, time.monotonic() + 20

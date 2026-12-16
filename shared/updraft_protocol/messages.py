@@ -23,6 +23,25 @@ class SessionStart(_Body):
 class TextInput(_Body):
     type_name: ClassVar[str] = "text.input"
     text: str
+    source: Literal["typed", "voice"] = "typed"  # spoken tasks get stricter rules and can never resume
+
+
+class AudioUtterance(_Body):
+    """One push-to-talk recording, host -> engine: 16-bit mono PCM, sent whole when the user lets go."""
+
+    type_name: ClassVar[str] = "audio.utterance"
+    utterance_id: str
+    pcm16_b64: str
+    sample_rate: int = 16000
+
+
+class Transcript(_Body):
+    """What was said, engine -> host. Exactly one per ``audio.utterance``; ``error`` is safe to show."""
+
+    type_name: ClassVar[str] = "transcript"
+    utterance_id: str
+    text: str = ""
+    error: str | None = None
 
 
 class WindowInfo(BaseModel):
@@ -120,6 +139,8 @@ class ErrorMsg(_Body):
 Body = (
     SessionStart
     | TextInput
+    | AudioUtterance
+    | Transcript
     | UiaSnapshot
     | Actions
     | ActionResult
@@ -136,6 +157,8 @@ _TYPES: dict[str, type[_Body]] = {
     for cls in (
         SessionStart,
         TextInput,
+        AudioUtterance,
+        Transcript,
         UiaSnapshot,
         Actions,
         ActionResult,

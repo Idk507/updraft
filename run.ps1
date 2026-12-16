@@ -3,6 +3,7 @@
 #   .\run.ps1 -Demo -Drive    opens the test app and lets Updraft click and type in it
 #   .\run.ps1 -Drive          terminal commands, files, VS Code, web search in Chrome, and clicking in Notepad.
 #                             It works in the folder %USERPROFILE%\UpdraftWorkspace and asks before risky steps.
+# While it runs: hold Ctrl+Alt+U and speak, let go to send. Tap Ctrl+Alt+U to type. Closing the bar leaves it in the tray.
 param([switch]$Drive, [switch]$Demo, [string]$Task = "")
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot

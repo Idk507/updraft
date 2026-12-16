@@ -7,7 +7,10 @@
 - Also working (ADR 0008, verified live 2026-12-16): terminal commands with a Confirm card, creating files and folders
   in `~/UpdraftWorkspace`, opening VS Code, searching the web in Chrome and answering from the results.
 - Waiting on: the owner's evaluation of that build. Next in that list: read-only email.
-- Next: voice access, see `docs/specs/voice.md` and ADR 0007. Not started.
+- Also working (ADR 0007, verified live 2026-12-16): push-to-talk voice on NVIDIA-hosted Whisper (hold `Ctrl+Alt+U`
+  or use the Mic button) and a tray icon. Tested with synthetic speech fed in place of the microphone; the owner's
+  own voice on the real microphone is still to be tried.
+- Next: settings screen for the API key, then the `.exe` and installer. Read-only email is still open.
 - Phase gates below have not been formally measured (`/gate-check`); Updraft-30 and live suites still need a VM.
 
 ## Gates

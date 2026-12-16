@@ -245,6 +245,7 @@ class OverlayShell(QObject):
         if self.bar.isVisible() and not self.bar_visible():
             self.bar.hide()  # Qt and Windows disagree (something hid it from outside): make Qt let go first
         self.bar_guard.show()
+        self.bar.repaint()
         if not self.bar_visible():
             raise ShellError("the command bar could not be shown safely")
 
@@ -282,6 +283,9 @@ class OverlayShell(QObject):
             raise ShellError(
                 "the command bar is not safe: " + "; ".join(problems or self.blocked_reasons[-1:])
             )
+        # After the bar was hidden and shown again, or gave up focus, its translucent surface can be empty:
+        # nothing on screen, and clicks fall through to the app below. Paint it, then check what is there.
+        self.bar.repaint()
         unreachable = self.stop_problems()
         if unreachable:
             raise ShellError("the Stop button is not reachable: " + "; ".join(unreachable))

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import contextlib
 import hmac
 import os
@@ -24,9 +26,11 @@ from websockets.exceptions import ConnectionClosed
 from updraft import planner
 from updraft.providers.nim import NimClient, ProviderError, load_lane
 from updraft.safety import gate
+from updraft.speech import SpeechError, Transcriber
 
 MAX_STEPS = 15
 MAX_DENIALS = 3
+MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
 Send = Callable[[p.messages.Body], Awaitable[None]]
 
@@ -34,9 +38,12 @@ Send = Callable[[p.messages.Body], Awaitable[None]]
 class Session:
     """State for one host connection. ``handle`` never waits for the model."""
 
-    def __init__(self, model: planner.Completer, send: Send) -> None:
+    def __init__(self, model: planner.Completer, send: Send, speech: Transcriber | None = None) -> None:
         self._model = model
         self._send = send
+        self._speech = speech
+        self._listening: set[asyncio.Task[None]] = set()
+        self.voice = False  # the current task was spoken: nothing in it counts as typed by the user (INV-7)
         self.task: str | None = None
         self.history: list[str] = []
         self.tainted = False  # this task has read a web page, so every further step needs the user (INV-7)
@@ -49,11 +56,17 @@ class Session:
 
     async def handle(self, body: p.messages.Body) -> None:
         match body:
-            case p.TextInput(text=text):
+            case p.AudioUtterance():
+                job = asyncio.create_task(self._transcribe(body))
+                self._listening.add(job)
+                job.add_done_callback(self._listening.discard)
+            case p.TextInput(text=text, source=source):
                 self._cancel()
-                resume = text.strip().lower() in {"continue", "resume"} and self.task
+                word = text.strip().strip(".!").lower()
+                resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
                 if not resume:
                     self.task, self.history, self.tainted = text, [], False
+                    self.voice = source == "voice"
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
             case p.UiaSnapshot():
@@ -77,6 +90,21 @@ class Session:
                 self._cancel()
             case _:
                 pass
+
+    async def _transcribe(self, body: p.AudioUtterance) -> None:
+        answer = p.Transcript(utterance_id=body.utterance_id)
+        try:
+            if self._speech is None:
+                raise SpeechError("voice is not set up")
+            if len(body.pcm16_b64) > MAX_AUDIO_B64:
+                raise SpeechError("that recording is too long")
+            pcm = base64.b64decode(body.pcm16_b64, validate=True)
+            answer.text = (await self._speech.transcribe(pcm, body.sample_rate)).strip()
+        except SpeechError as exc:
+            answer.error = str(exc)
+        except binascii.Error:
+            answer.error = "the recording could not be read"
+        await self._send(answer)
 
     def _cancel(self) -> None:
         self._generation += 1
@@ -106,7 +134,9 @@ class Session:
                 return
             if generation != self._generation:
                 return  # the user interrupted or started something else while the model was thinking
-            review = gate.review(step.command, snapshot, task, tainted=self.tainted)
+            # Rules let a few things through when the user typed them themselves. A transcript is not typing.
+            typed = "" if self.voice else task
+            review = gate.review(step.command, snapshot, typed, tainted=self.tainted)
             command = review.command
             if command.kind in {"browse", "shell"}:
                 self._reading.add(command.cid)
@@ -140,7 +170,11 @@ def _authorised(header: str | None, token: str) -> bool:
 
 
 async def run(
-    token: str, model: planner.Completer, port: int = 0, ready: Callable[[int], Any] = print
+    token: str,
+    model: planner.Completer,
+    port: int = 0,
+    ready: Callable[[int], Any] = print,
+    speech: Transcriber | None = None,
 ) -> None:
     def check(connection: ServerConnection, request: Any) -> Any:
         if request.path != "/v1" or not _authorised(request.headers.get("Authorization"), token):
@@ -152,7 +186,7 @@ async def run(
             with contextlib.suppress(ConnectionClosed):
                 await connection.send(p.encode(body))
 
-        session = Session(model, send)
+        session = Session(model, send, speech)
         try:
             async for raw in connection:
                 try:
@@ -183,8 +217,17 @@ def main(argv: list[str] | None = None) -> int:
     except (ProviderError, OSError, KeyError) as exc:
         print(f"engine cannot start: {exc}", file=sys.stderr)
         return 3
+    speech: Transcriber | None = None
+    try:
+        speech = Transcriber.from_config(args.config)
+    except (SpeechError, OSError, KeyError) as exc:  # typing still works without voice
+        print(f"voice is off: {exc}", file=sys.stderr)
+
+    def announce(port: int) -> None:
+        print(f"UPDRAFT_ENGINE_PORT {port}", flush=True)
+
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run(token, model, args.port, lambda p_: print(f"UPDRAFT_ENGINE_PORT {p_}", flush=True)))
+        asyncio.run(run(token, model, args.port, announce, speech))
     return 0
 
 
