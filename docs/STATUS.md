@@ -1,5 +1,16 @@
 # Status
 
+
+## 2026-12-16 night: ask my laptop, evals, new look
+
+- Answers "why is my laptop lagging" and "what is using my storage" from a read-only `system_info` tool, no Confirm card.
+- Confirmed terminal commands may run for 15 minutes, with progress in the bar.
+- New Confirm card and Markdown answers (screenshots in `docs/design/screenshots/`).
+- 30 task evals in `bench/evals/`: 29/30 (baseline 27/30 and 26/30).
+- Checked on the installed build: laptop questions 9/9 checks, voice + Confirm + Stop 12/12 checks. 721 tests pass.
+- Open: owner to judge the look on a real screen; a real large `docker pull`; touching the mouse or keyboard still
+  stops a long command (INV-1), which is a product decision for the owner.
+
 ## Current phase
 
 - Working: typed commands end to end (guard, host, engine, command bar, review pill), Watch-only by default, Drive on
