@@ -4,6 +4,7 @@ live capture proof (desktop only). Test names carry the invariant they protect."
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import os
 import subprocess
@@ -365,7 +366,8 @@ def test_inv2_broken_callback_still_pauses(
         raise RuntimeError("host callback failed")
 
     try:
-        guard = win.attach(QWidget(), win.WindowClass.INTERACTIVE, on_blocked=boom)
+        widget = QWidget()  # the guard only holds a weak reference: the caller keeps the widget alive
+        guard = win.attach(widget, win.WindowClass.INTERACTIVE, on_blocked=boom)
         assert kernel32.WaitForSingleObject(event, 0) != 0  # not paused yet (0 == signalled)
         world.affinity = winapi.WDA_NONE
         world.exclude_fails = True
@@ -534,6 +536,45 @@ def test_inv7_real_window_focus_rules() -> None:
     assert all(focus.values()), focus
 
 
+@functools.cache
+def _shell_result() -> dict[str, Any]:
+    return _selftest("--shell")["shell"]  # type: ignore[no-any-return]
+
+
+@windows_only
+def test_inv11_real_bar_and_pill_built_through_the_shell_are_excluded_and_visible() -> None:
+    shell = _shell_result()
+    assert shell["bar"]["problems"] == [] and shell["bar"]["visible"]
+    assert shell["pill"]["problems"] == [] and shell["pill"]["visible"]
+    assert shell["pill"]["audit_unexcluded"] == []  # nothing visible in this process is un-excluded
+
+
+@windows_only
+def test_inv7_showing_the_real_bar_does_not_take_the_foreground() -> None:
+    assert _shell_result()["bar"]["not_foreground"] is True
+
+
+@windows_only
+def test_inv5_an_agent_click_on_the_real_bar_or_pill_is_refused_and_overlays_are_not_mistaken() -> None:
+    shell = _shell_result()
+    assert shell["bar"]["agent_click_refused"] == "own_window_target"
+    assert shell["pill"]["agent_click_refused"] == "own_window_target"
+    assert shell["passive"]["hit"] is None  # the OS skips click-through windows
+    assert shell["passive"]["refusal"] == "no_target_window"  # so it is never mistaken for a clickable one
+
+
+@windows_only
+def test_inv5_real_confirm_is_delivered_once_after_focus_is_gone() -> None:
+    confirm = _shell_result()["confirm"]
+    assert confirm["confirmed"] == ["r1"] and confirm["cancelled"] == []
+    assert confirm["pill_hidden"] and confirm["running_again"] and confirm["focus_open"] is False
+
+
+@windows_only
+def test_inv3_real_stop_click_signals_the_pause_event_once() -> None:
+    assert _shell_result()["stop"] == {"pause_signals": 1, "paused": True}
+
+
 @pytest.mark.desktop
 @pytest.mark.skipif(not os.environ.get("UPDRAFT_DESKTOP"), reason="flashes squares; set UPDRAFT_DESKTOP=1")
 def test_inv11_overlay_and_chrome_are_invisible_to_the_capture_pipeline() -> None:
@@ -547,3 +588,70 @@ def test_inv11_overlay_and_chrome_are_invisible_to_the_capture_pipeline() -> Non
     assert cap["control_not_excluded"]["magenta"] >= 0.9 * area
     assert cap["control_not_excluded"]["yellow"] >= 0.9 * area
     assert len(cap["audit_unexcluded"]) == 1
+
+
+@windows_only
+def test_inv3_real_bar_survives_wm_close_and_is_reachable() -> None:
+    stop_button = _shell_result()["stop_button"]
+    assert stop_button["survived_wm_close"] is True and stop_button["reachable_at_start"] is True
+    assert stop_button["gate_refuses"] == "shell_not_running"
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "hidden_from_outside",
+        "moved_off_screen",
+        "shrunk_to_nothing",
+        "disabled",
+        "clipped_to_nothing",
+        "made_invisible",
+        "minimised",
+        "covered_by_another_window",
+        "covered_by_a_click_through_window",
+        "partly_covered_with_a_gap_at_the_centre",
+        "stop_button_pushed_off_the_screen_edge",
+        "colour_key_makes_it_see_through",
+    ],
+)
+def test_inv3_a_real_stop_button_made_unusable_by_another_process_pauses_the_session(attack: str) -> None:
+    """Done to the real window with plain Win32 calls: the session pauses, and the shell then recovers."""
+    result = _shell_result()["attacks"][attack]
+    assert result == {"paused": True, "recovered": True}, result
+
+
+def test_inv11_the_guard_does_not_keep_its_widget_alive(app: QApplication, world: _World) -> None:
+    """A strong reference would make a cycle and let the garbage collector destroy windows mid-call."""
+    import gc
+    import weakref
+
+    widget, guard = _attach(win.WindowClass.PASSIVE)
+    ref = weakref.ref(widget)
+    del widget
+    gc.collect()
+    assert ref() is None
+    del guard
+
+
+def test_inv11_a_lost_widget_wrapper_hides_the_window_and_tells_the_host(
+    app: QApplication, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If an owner drops the Python wrapper while the window lives on, nothing can be checked any more:
+    the guard hides the window at Win32 level, tells the host once, and stops its watchdog."""
+    told: list[str] = []
+    hidden: list[int] = []
+    widget = QWidget()
+    guard = win.attach(widget, win.WindowClass.INTERACTIVE, on_blocked=told.append)
+    monkeypatch.setattr(winapi, "is_window_visible", lambda h: True)
+    monkeypatch.setattr(winapi, "hide_window", hidden.append)
+    monkeypatch.setattr(guard, "_widget_ref", lambda: None)  # the wrapper is gone
+    guard._on_watchdog()
+    guard._on_watchdog()
+    assert len(told) == 1  # reported once, never silent
+    assert hidden and not guard._watchdog.isActive()
+
+
+@windows_only
+def test_inv3_monitorinfo_matches_the_64_bit_layout() -> None:
+    assert ctypes.sizeof(winapi.MONITORINFO) == 40  # cbSize + two RECTs + dwFlags

@@ -28,6 +28,7 @@ Always show through the guard.
 from __future__ import annotations
 
 import enum
+import weakref
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
@@ -182,13 +183,18 @@ class OverlayGuard(QObject):
         can_take_focus: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(widget)
-        self.widget = widget
+        # A weak reference, not a strong one: the guard is a Qt child of the widget, so a strong reference
+        # back would make a Python reference cycle, and the garbage collector would then destroy the widget
+        # at an arbitrary later moment (even in the middle of another Qt call), which crashed the process.
+        self._widget_ref = weakref.ref(widget)
         self.cls = cls
         self.last_block_error: Exception | None = None
         self.paused_by_fallback = (
             False  # True if on_blocked failed and we signalled the pause event ourselves
         )
         self._blocking = False
+        self._hwnd = 0
+        self._lost = False
         self._on_blocked = on_blocked
         self._can_take_focus = can_take_focus
         self._activation_allowed = False
@@ -207,12 +213,25 @@ class OverlayGuard(QObject):
         self._revoke.timeout.connect(self._revoke_activation)
 
     @property
+    def widget(self) -> QWidget:
+        widget = self._widget_ref()
+        if widget is None:
+            raise RuntimeError("the guarded widget no longer exists")
+        return widget
+
+    @property
     def activation_allowed(self) -> bool:
         return self._activation_allowed
+
+    @property
+    def blocking(self) -> bool:
+        """True while the guard is in the middle of blocking (hiding) its window and telling the host."""
+        return self._blocking
 
     def _apply(self, *, activation_allowed: bool | None = None) -> None:
         allowed = self._activation_allowed if activation_allowed is None else activation_allowed
         hwnd = hwnd_of(self.widget)
+        self._hwnd = hwnd  # remembered so the window can still be hidden if the Python wrapper is lost
         bits = _PASSIVE_BITS if self.cls is WindowClass.PASSIVE else _INTERACTIVE_BITS
         remove = w.WS_EX_TRANSPARENT if self.cls is WindowClass.INTERACTIVE else 0
         if allowed:
@@ -332,7 +351,33 @@ class OverlayGuard(QObject):
         """For the capture self-test only: lets it hold a window un-excluded long enough to measure."""
         self._watchdog.stop()
 
+    def _on_widget_lost(self) -> None:
+        """The widget's Python wrapper is gone while its Qt object (and window) may live on: nothing can
+        be checked or repaired any more, so hide the window at the Win32 level and tell the host."""
+        if self._lost:
+            return
+        self._lost = True
+        self._watchdog.stop()
+        if self._hwnd:
+            try:
+                if w.is_window_visible(self._hwnd):
+                    w.hide_window(self._hwnd)
+            except w.OverlayError:
+                pass
+        if not self._blocking:
+            self._blocking = True
+            try:
+                self._on_blocked("the guarded widget was lost (its owner dropped it while the window lived)")
+            except Exception as exc:
+                self.last_block_error = exc
+                self.paused_by_fallback = w.set_pause_event()
+            finally:
+                self._blocking = False
+
     def _on_watchdog(self) -> None:
+        if self._widget_ref() is None:
+            self._on_widget_lost()
+            return
         # If the session resumed while the bar still held keyboard focus, take it back: agent keystrokes
         # must never land in Updraft's own text field and be mistaken for user instructions (INV-7).
         try:
@@ -358,7 +403,11 @@ class OverlayGuard(QObject):
         self.widget.show()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        widget = self.__dict__.get("widget")  # absent during Python teardown; Qt may still call us
+        ref = self.__dict__.get("_widget_ref")  # absent during Python teardown; Qt may still call us
+        widget = ref() if ref is not None else None
+        if ref is not None and widget is None and event.type() == QEvent.Type.Show:
+            self._on_widget_lost()  # a Show for a widget whose wrapper we no longer have
+            return False
         if widget is None or obj is not widget:
             return False
         kind = event.type()
@@ -379,6 +428,7 @@ def attach(
 ) -> OverlayGuard:
     """Configure ``widget`` as an overlay window and return its guard. Raises OverlayError on any failure.
 
+    The guard holds only a weak reference to ``widget``: the caller owns the widget and must keep it alive.
     ``on_blocked(reason)`` is required: it runs before a failed window is hidden. For INTERACTIVE chrome
     (Stop, Confirm) it MUST pause the session. If ``attach`` raises for the command bar, do not start a
     session.

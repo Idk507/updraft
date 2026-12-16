@@ -57,6 +57,16 @@ default.
   cannot repair it. Proof: `python -m updraft_host.overlay.selftest --capture` shows a magenta excluded window and a
   cyan normal one, captures with WGC, and requires cyan seen, magenta absent, and magenta visible again when the
   exclusion is switched off (negative control). Needs Windows 10 build 19041 or later.
+  The command bar and review pill are not attached by hand: `host/updraft_host/shell.py` (`OverlayShell`) builds both
+  through `attach`, owns the Activity state (idle, running, awaiting review, paused) and decides when the user may type
+  (only while the agent cannot act; revoked in the same call that lets it act again). Rules it enforces: no session
+  starts unless the bar with its Stop button is verified, visible and unable to take focus; minimise is ignored while
+  the agent can act; a Stop click signals the pause event before anything else; a review that cannot be shown safely
+  is cancelled, never confirmed. `host/updraft_host/input/gate.py` (`DispatchGate`) is what the input executor calls
+  before every event: it refuses while paused or while the guard's event is missing, while any overlay can take
+  focus, for keys when an Updraft window is in the foreground, and for clicks that would land on a clickable
+  Updraft window (so the agent cannot press its own Confirm). Proof on real windows:
+  `python -m updraft_host.overlay.selftest --shell`.
 - The in-widget Esc-twice handler is a fallback only. The hard stop is the guard process's global hook (INV-3).
 - The review pill carries the id of the pending action in its signals, ignores Confirm for 300 ms after it
   appears, gives Cancel the initial focus, and treats a timeout as cancel (INV-5).

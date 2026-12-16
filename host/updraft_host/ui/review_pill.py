@@ -36,7 +36,7 @@ class ReviewPill(QWidget):
     """Signals carry the id of the pending action so the engine can reject a confirm for the wrong one."""
 
     confirmed = Signal(str)  # action_id
-    cancelled = Signal(str, str)  # action_id, reason: "user" | "timeout"
+    cancelled = Signal(str, str)  # action_id, reason: "user" | "timeout" | "blocked" | "paused"
 
     def __init__(
         self,
@@ -129,6 +129,11 @@ class ReviewPill(QWidget):
         if not self._resolved and self.armed:
             self._resolved = True
             self.confirmed.emit(self._action_id)
+
+    def dismiss(self, reason: str) -> None:
+        """Resolve as cancelled for a reason other than the user or the timer (the window was blocked, the
+        session was paused). Never confirms."""
+        self._cancel(reason)
 
     def _cancel(self, reason: str) -> None:
         if not self._resolved:
