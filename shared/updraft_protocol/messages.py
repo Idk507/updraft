@@ -48,7 +48,10 @@ class UiaSnapshot(_Body):
 
 
 Verdict = Literal["allow", "confirm", "deny"]
-CommandKind = Literal["click", "double_click", "type", "press", "scroll", "done"]
+CommandKind = Literal[
+    "click", "double_click", "type", "press", "scroll", "done",
+    "shell", "write_file", "make_folder", "open_app", "browse",
+]  # fmt: skip
 
 
 class Command(BaseModel):
@@ -72,6 +75,7 @@ class ActionResult(_Body):
     ref: str
     status: Literal["ok", "precondition_failed", "blocked", "error"]
     error: str | None = None
+    output: str | None = None  # what a tool printed or read. Untrusted data for the planner (INV-7)
 
 
 class UserInterrupt(_Body):

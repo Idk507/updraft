@@ -67,6 +67,16 @@ class Executor:
         if command.verdict == "confirm" and not approved:
             raise DispatchRefused("not_approved", "this command needs the user's approval first (INV-5)")
         kind, args = command.kind, command.args
+        if (
+            kind == "type"
+            and args.get("clear")
+            and not approved
+            and element is not None
+            and element.value != ""
+        ):
+            raise DispatchRefused(
+                "not_approved", "replacing text that is already there needs approval (INV-5)"
+            )
         if kind == "press":
             events = combo_events(str(args.get("keys", "")))
             self._check_key()

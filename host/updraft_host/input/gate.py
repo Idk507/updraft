@@ -76,6 +76,12 @@ class DispatchGate:
         else:
             raise DispatchRefused("unknown_kind", f"unknown input kind {kind!r}")
 
+    def check_running(self) -> None:
+        """For tool actions (terminal, files, web), which send no input events: the pause event and the shell
+        state only. Called before a tool starts and repeatedly while it runs (INV-2, INV-3)."""
+        self._check_pause()
+        self._check_shell()
+
     def check_cursor(self) -> None:
         """The pointer check at the cursor's REAL position. Call it immediately before each button-down."""
         point = self._probe("cursor_unreadable", "the cursor position", self.cursor_pos)

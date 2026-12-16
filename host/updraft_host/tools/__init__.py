@@ -1,0 +1,227 @@
+"""The tool executor: terminal commands, files, opening apps and the web (ADR 0008).
+
+Everything here runs only after ``updraft_protocol.rules`` gave a verdict in the host and, for a ``confirm``
+verdict, after the user pressed Confirm. ``check_running`` is called before anything starts and then
+repeatedly while it runs; it raises ``DispatchRefused`` once the session is paused, and whatever was started
+is killed (INV-2, INV-3).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from updraft_protocol import Command
+from updraft_protocol.rules import KNOWN_APPS
+
+from updraft_host.input.executor import Precondition
+from updraft_host.input.gate import DispatchRefused
+from updraft_host.tools import browser
+from updraft_host.tools.job import Job
+
+KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse"})
+COMMAND_TIMEOUT_S = 90.0
+MAX_OUTPUT = 4000
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
+_SECRET_VALUE = re.compile(r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bghp_\w{16,}|\bAKIA[A-Z0-9]{12,}")
+
+
+def redact(text: str) -> str:
+    """Take anything that looks like an API key out of text that will be shown or sent to a model (INV-9)."""
+    return _SECRET_VALUE.sub("<redacted>", text)
+
+
+def clean_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The environment a command gets: ours, without keys, tokens and passwords (INV-9)."""
+    return {name: value for name, value in env.items() if not _SECRET_NAME.search(name)}
+
+
+def _shorten(text: str) -> str:
+    text = redact(text).strip()
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    return f"{text[:half]}\n... ({len(text) - MAX_OUTPUT} characters left out) ...\n{text[-half:]}"
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 - fixed argv
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],  # noqa: S607
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+def _app_command(app: str) -> list[str] | None:
+    """argv for one of the usual apps, or None if it is not installed."""
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    fixed = {
+        "notepad": system / "System32" / "notepad.exe",
+        "calculator": system / "System32" / "calc.exe",
+        "paint": system / "System32" / "mspaint.exe",
+        "explorer": system / "explorer.exe",
+    }
+    if app in fixed:
+        found = fixed[app] if fixed[app].exists() else shutil.which(fixed[app].name)
+        return [str(found)] if found else None
+    if app == "vscode":
+        launcher = shutil.which("code")
+        candidates = [
+            Path(launcher).resolve().parents[1] / "Code.exe" if launcher else None,
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / "Code.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Microsoft VS Code" / "Code.exe",
+        ]
+        exe = next((c for c in candidates if c is not None and c.is_file()), None)
+        return [str(exe)] if exe else None
+    return None
+
+
+def _start_menu_shortcut(name: str) -> Path | None:
+    """The Start menu entry with exactly this name. A near match could be a different app than the one the
+    user read on the review card."""
+    for var in ("ProgramData", "APPDATA"):
+        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        if not root.is_dir():
+            continue
+        for link in root.rglob("*.lnk"):
+            if link.stem.lower() == name:
+                return link
+    return None
+
+
+@dataclass
+class ToolRunner:
+    workspace: Path
+    check_running: Callable[[], None]
+    timeout_s: float = COMMAND_TIMEOUT_S
+
+    def resolve(self, path: str) -> Path:
+        return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
+
+    def inside(self, path: Path) -> bool:
+        return path.is_relative_to(self.workspace.resolve())
+
+    def needs_review(self, command: Command) -> str:
+        """What only the disk can tell the rules: a reason to ask the user first, or ""."""
+        args = command.args
+        if command.kind in ("write_file", "make_folder", "open_app") and args.get("path"):
+            try:
+                target = self.resolve(str(args["path"]))
+            except (OSError, ValueError):
+                return "this path could not be checked"
+            if not self.inside(target):
+                return "this is outside the work folder"
+            if command.kind == "write_file" and target.exists():
+                return "this file already exists and would be overwritten"
+            if command.kind == "open_app" and not target.is_dir():
+                return "this is not a folder, and opening a file in an app can run it"
+        return ""
+
+    def run(self, command: Command, *, approved: bool) -> str:
+        """Perform ``command`` and return what the planner should see. Raises ``DispatchRefused`` if it may
+        not run now and ``Precondition`` if it tried and failed (the planner can try something else)."""
+        if command.kind not in KINDS:
+            raise Precondition(f"{command.kind!r} is not a tool")
+        if command.verdict not in ("allow", "confirm"):
+            raise DispatchRefused("denied", "the safety gate did not allow this command")
+        if not approved and (command.verdict == "confirm" or self.needs_review(command)):
+            raise DispatchRefused("not_approved", "this command needs the user's approval first (INV-5)")
+        self.check_running()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        args = command.args
+        try:
+            match command.kind:
+                case "shell":
+                    return self._shell(str(args["command"]))
+                case "make_folder":
+                    folder = self.resolve(str(args["path"]))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    return f"folder ready: {folder}"
+                case "write_file":
+                    return self._write(str(args["path"]), str(args.get("content", "")), approved)
+                case "open_app":
+                    return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
+                case _:
+                    url = str(args.get("url") or "")
+                    if url:
+                        page = browser.browse(url, self.check_running)
+                    else:
+                        page = browser.search(str(args.get("query", "")), self.check_running)
+                    return _shorten(page)
+        except (OSError, browser.BrowserError) as exc:
+            raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _write(self, path: str, content: str, approved: bool) -> str:
+        target = self.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # "x" refuses an existing file in the same step that opens it, so nothing is overwritten unasked.
+        with target.open("w" if approved else "x", encoding="utf-8", newline="") as file:
+            file.write(content)
+        return f"wrote {len(content)} characters to {target}"
+
+    def _open(self, app: str, path: str) -> str:
+        target = str(self.resolve(path)) if path else ""
+        if app == "chrome":
+            browser.open_window(target)
+            return "Chrome is open (Updraft's own profile, without your logins)"
+        if app in KNOWN_APPS:
+            argv = _app_command(app)
+            if argv is None:
+                raise Precondition(f"{app} does not seem to be installed")
+            if app == "explorer" and not target:
+                target = str(self.workspace)
+            subprocess.Popen(  # noqa: S603 - argv list, no shell
+                [*argv, target] if target else argv, env=clean_env(os.environ), cwd=self.workspace
+            )
+            return f"opened {app}" + (f" with {target}" if target else "")
+        link = _start_menu_shortcut(app)
+        if link is None:
+            raise Precondition(f"I could not find an app called {app!r} in the Start menu")
+        os.startfile(link)  # noqa: S606 - the user confirmed this app by name
+        return f"opened {link.stem}"
+
+    def _shell(self, line: str) -> str:
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if shell is None:
+            raise Precondition("PowerShell is not available")
+        with tempfile.TemporaryFile() as out:
+            process = subprocess.Popen(  # noqa: S603 - running the approved command is the feature
+                [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line],
+                cwd=self.workspace,
+                env={**clean_env(os.environ), "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"},
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            job = Job.around(process)  # so that a stop also reaches programs the command started
+            deadline = time.monotonic() + self.timeout_s
+            try:
+                while process.poll() is None:
+                    self.check_running()
+                    if time.monotonic() > deadline:
+                        raise Precondition(f"the command was still running after {self.timeout_s:.0f} s")
+                    time.sleep(0.05)
+            except BaseException:
+                job.kill()
+                _kill_tree(process)
+                raise
+            finally:
+                job.close()
+            out.seek(0)
+            text = _shorten(out.read().decode("utf-8", errors="replace"))
+        if process.returncode != 0:
+            raise Precondition(f"the command failed (exit code {process.returncode}):\n{text}")
+        return text or "(the command finished and printed nothing)"

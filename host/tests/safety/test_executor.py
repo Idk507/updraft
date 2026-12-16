@@ -48,7 +48,7 @@ class World:
         )
 
 
-EDIT = Element(eid="e1", type="Edit", name="Name", bounds=(0, 0, 100, 40))
+EDIT = Element(eid="e1", type="Edit", name="Name", value="", bounds=(0, 0, 100, 40))
 
 
 def cmd(kind: Any, verdict: Any = "allow", **args: Any) -> Command:
@@ -165,6 +165,14 @@ def test_every_injected_event_carries_the_agent_tag() -> None:
     for batch in w.sent:
         for e in batch:
             assert (e.mi if e.type == 0 else e.ki).dwExtraInfo == 0x55504452
+
+
+@pytest.mark.parametrize("value", ["what the user wrote", None])
+def test_inv5_text_that_is_there_now_is_not_cleared_without_approval(value: str | None) -> None:
+    w = World()
+    with pytest.raises(DispatchRefused, match="needs approval"):
+        w.executor().run(cmd("type", text="hi", clear=True), EDIT.model_copy(update={"value": value}))
+    assert w.sent == []
 
 
 def test_a_vanished_target_sends_nothing() -> None:

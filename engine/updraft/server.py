@@ -39,6 +39,8 @@ class Session:
         self._send = send
         self.task: str | None = None
         self.history: list[str] = []
+        self.tainted = False  # this task has read a web page, so every further step needs the user (INV-7)
+        self._reading: set[str] = set()  # cids of commands whose output is untrusted text
         self._active = False
         self._generation = 0
         self._steps = 0
@@ -51,16 +53,21 @@ class Session:
                 self._cancel()
                 resume = text.strip().lower() in {"continue", "resume"} and self.task
                 if not resume:
-                    self.task, self.history = text, []
+                    self.task, self.history, self.tainted = text, [], False
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
             case p.UiaSnapshot():
                 if self._active and not self._pending and (self._job is None or self._job.done()):
                     self._job = asyncio.create_task(self._plan(body, self._generation))
-            case p.ActionResult(ref=ref, status=status, error=error):
+            case p.ActionResult(ref=ref, status=status, error=error, output=output):
                 what = self._pending.pop(ref, None)
+                if ref in self._reading and (output or status == "precondition_failed"):
+                    self.tainted = True
                 if what is not None:
-                    self.history.append(f"{what} -> {status}" + (f" ({error})" if error else ""))
+                    line = f"{what} -> {status}" + (f" ({error})" if error else "")
+                    if output:
+                        line += "\n<output>\n" + output.replace("</output", "< /output") + "\n</output>"
+                    self.history.append(line)
             case p.ConfirmReply(ref=ref, decision=decision):
                 if ref in self._pending and decision != "approve":
                     self._cancel()
@@ -99,16 +106,23 @@ class Session:
                 return
             if generation != self._generation:
                 return  # the user interrupted or started something else while the model was thinking
-            review = gate.review(step.command, snapshot, task)
+            review = gate.review(step.command, snapshot, task, tainted=self.tainted)
             command = review.command
+            if command.kind in {"browse", "shell"}:
+                self._reading.add(command.cid)
             if command.kind == "done":
                 await self._finish(step.say)
                 return
             if command.verdict == "deny":
                 self.history.append(f"{step.say} -> refused by the safety rules: {review.reason}")
+                # Sent only so the host can write it to the audit log (INV-10). The host never runs a deny.
+                await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
                 continue
-            self._pending[command.cid] = step.say
-            await self._send(p.Say(text=step.say))
+            say = step.say
+            if say == command.kind:  # the model left out its description: use the real command instead
+                say = " ".join(gate.describe(command, snapshot).split())[:200]
+            self._pending[command.cid] = say
+            await self._send(p.Say(text=say))
             await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
             if command.verdict == "confirm":
                 await self._send(

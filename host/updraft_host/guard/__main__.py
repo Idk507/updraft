@@ -19,7 +19,7 @@ import threading
 import time
 from ctypes import wintypes
 
-from updraft_host.guard.logic import GuardLogic
+from updraft_host.guard.logic import GuardLogic, hooks_missed_input
 
 EVENT_NAME = "Local\\UpdraftPause"
 ERROR_ALREADY_EXISTS = 183
@@ -39,6 +39,10 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
         ("time", wintypes.DWORD),
         ("dwExtraInfo", ctypes.c_size_t),
     )
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = (("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD))
 
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
@@ -61,6 +65,9 @@ def main() -> int:
     kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     kernel32.GetModuleHandleW.restype = wintypes.HMODULE
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    kernel32.GetTickCount.restype = wintypes.DWORD
+    user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+    user32.GetLastInputInfo.restype = wintypes.BOOL
     user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
     user32.SetWindowsHookExW.restype = wintypes.HHOOK
     user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
@@ -96,6 +103,7 @@ def main() -> int:
 
     logic = GuardLogic()
     lock = threading.Lock()
+    seen = [int(kernel32.GetTickCount())]  # when a hook callback last ran
 
     def pause(reason: str) -> None:
         kernel32.SetEvent(event)  # first: this is the line that stops the agent
@@ -104,6 +112,7 @@ def main() -> int:
     def on_keyboard(code: int, wparam: int, lparam: int) -> int:
         if code >= 0:
             info = KBDLLHOOKSTRUCT.from_address(lparam)
+            seen[0] = int(kernel32.GetTickCount())
             with lock:
                 reason = logic.on_key(
                     info.vkCode,
@@ -119,6 +128,7 @@ def main() -> int:
     def on_mouse(code: int, wparam: int, lparam: int) -> int:
         if code >= 0:
             info = MSLLHOOKSTRUCT.from_address(lparam)
+            seen[0] = int(kernel32.GetTickCount())
             with lock:
                 reason = logic.on_mouse(
                     wparam == WM_MOUSEMOVE,
@@ -145,11 +155,25 @@ def main() -> int:
 
     main_thread = kernel32.GetCurrentThreadId()
 
+    def watch_the_hooks() -> None:
+        info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        while True:
+            time.sleep(0.2)
+            with lock:
+                if not logic.armed or not user32.GetLastInputInfo(ctypes.byref(info)):
+                    continue
+                if hooks_missed_input(int(info.dwTime), seen[0]):
+                    logic.disarm()
+                    pause("hook_lost")
+
+    threading.Thread(target=watch_the_hooks, daemon=True).start()
+
     def commands() -> None:
         for raw in sys.stdin:
             word = raw.strip()
             with lock:
                 if word == "arm":
+                    seen[0] = int(kernel32.GetTickCount())
                     logic.arm()
                     kernel32.ResetEvent(event)
                     out.put("armed")

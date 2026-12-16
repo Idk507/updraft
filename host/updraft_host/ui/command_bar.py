@@ -245,6 +245,15 @@ class CommandBar(QWidget):
         layout.setSpacing(2)
         layout.addLayout(controls)
         layout.addLayout(line)
+        self.answer = QLabel()
+        self.answer.setObjectName("barAnswer")
+        self.answer.setTextFormat(Qt.TextFormat.PlainText)  # agent output is data; never render it as markup
+        self.answer.setFont(theme.font(self.answer.font(), 13))
+        self.answer.setWordWrap(True)
+        self.answer.setContentsMargins(17, 4, 20, 8)
+        self.answer.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.answer.setVisible(False)
+        layout.addWidget(self.answer)
         style.apply(self)
         self.set_state(BarState.IDLE)
 
@@ -260,6 +269,17 @@ class CommandBar(QWidget):
     def set_message(self, text: str) -> None:
         """Show one line of agent output; empty text clears it. Long text is elided, in reserved space."""
         self.message.set_full_text(text)
+
+    def set_answer(self, text: str) -> None:
+        """Show what a finished task found out, on as many lines as it needs; empty text hides it again."""
+        text = text.strip()
+        if len(text) > 700:
+            text = text[:697] + "..."
+        self.answer.setText(text)
+        self.answer.setVisible(bool(text))
+        if (layout := self.layout()) is not None:
+            layout.activate()
+        self.adjustSize()
 
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.ApplicationPaletteChange:

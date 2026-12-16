@@ -27,6 +27,7 @@ from typing import Any
 import updraft_protocol as p
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
+from updraft_protocol import rules
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
@@ -37,10 +38,15 @@ from updraft_host.input.executor import Executor, Precondition
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.overlay import winapi
 from updraft_host.shell import OverlayShell, ShellError
+from updraft_host.tools import KINDS as TOOL_KINDS
+from updraft_host.tools import ToolRunner
 from updraft_host.uia.live import LiveUia
 
 SETTLE_MS = 800  # let the user's hand leave the mouse or keyboard before the guard starts watching
 AFTER_ACTION_MS = 700  # let the app react before the next snapshot
+AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
+TOOL_REVIEW_S = 30  # a terminal command takes longer to read than a button name
+NO_APP = p.UiaSnapshot(window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
 
 
 class Link(QObject):
@@ -98,7 +104,7 @@ class Worker:
 class Controller(QObject):
     guard_paused = Signal(str)
     guard_died = Signal()
-    executed = Signal(int, str, str, str)  # run id, cid, status, detail
+    executed = Signal(int, object, str, str, str)  # run id, Command, status, detail, output
     snapshot_ready = Signal(int, object, str)  # run id, UiaSnapshot or None, error
 
     def __init__(self, app: QApplication, args: argparse.Namespace, link: Link, audit: AuditLog) -> None:
@@ -112,6 +118,9 @@ class Controller(QObject):
         self.task = ""
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
+        self.snapshot: p.UiaSnapshot = NO_APP
+        self.tainted = False  # this task has read a web page: every further step needs the user (INV-7)
+        self.workspace = Path(args.workspace).resolve()
         self.worker = Worker()
         self.shell = OverlayShell(app, on_blocked=lambda reason: None)
         self.guard = GuardClient(self.guard_paused.emit, self.guard_died.emit)
@@ -158,11 +167,6 @@ class Controller(QObject):
     def on_task(self, text: str) -> None:
         if self.running:
             return
-        target = self.target
-        if target is None:
-            names = ", ".join("the test app" if a == allowlist.FIXTURE else a for a in self.apps)
-            self.message(f"Click into an app I may use first ({names}), then ask again.")
-            return
         if self.shell.is_blocked:
             try:
                 self.shell.recover()
@@ -172,9 +176,12 @@ class Controller(QObject):
         self.run_id += 1
         resume = text.strip().lower() in {"continue", "resume"} and bool(self.task)
         if not resume:
-            self.task = text
-        self.audit.write("task", "user", app=target.process, mode=self.args.mode)
-        allowlist.bring_to_front(target.hwnd)
+            self.task, self.tainted = text, False
+        target = self.target
+        self.audit.write("task", "user", app=target.process if target else None, mode=self.args.mode)
+        if target is not None:
+            allowlist.bring_to_front(target.hwnd)
+        self.shell.bar.set_answer("")
         self.shell.release_bar_focus()
         self.message("Starting...")
         run = self.run_id
@@ -198,9 +205,12 @@ class Controller(QObject):
         self.take_snapshot()
 
     def take_snapshot(self) -> None:
-        if not self.running or self.target is None:
+        if not self.running:
             return
         run, target = self.run_id, self.target
+        if target is None:
+            self.snapshot_ready.emit(run, NO_APP, "")
+            return
 
         def job(uia: LiveUia) -> None:
             window = target
@@ -219,9 +229,10 @@ class Controller(QObject):
     def on_snapshot(self, run: int, snapshot: Any, error: str) -> None:
         if run != self.run_id or not self.running:
             return
-        if snapshot is None:
-            self.interrupt("stop_button", f"I cannot read the app any more ({error}).")
-            return
+        if snapshot is None:  # the app was closed: there is nothing to click, but the tools still work
+            self.audit.write("target.lost", "agent", detail=error)
+            self.target, snapshot = None, NO_APP
+        self.snapshot = snapshot
         self.link.send(snapshot)
 
     # ---- messages from the engine -------------------------------------------------------------------
@@ -235,43 +246,77 @@ class Controller(QObject):
                 self.message(text)
             case p.Actions(commands=commands):
                 for command in commands[:1]:
-                    self.audit.write(
-                        "verdict", "agent", cid=command.cid, kind=command.kind, verdict=command.verdict
-                    )
-                    if not self.drive:
-                        note = " (needs your OK)" if command.verdict == "confirm" else ""
-                        self.interrupt(
-                            "stop_button", f"Watch-only. Next I would: {self.last_say}{note}", failed=False
-                        )
-                        return
-                    self.pending[command.cid] = command
-                    if command.verdict == "allow":
-                        self.execute(command)
-            case p.ConfirmRequest(ref=ref, summary=summary, countdown_s=seconds):
-                if ref in self.pending:
-                    self.guard.disarm()  # the user needs the mouse to answer
-                    self.audit.write("review.shown", "agent", cid=ref)
-                    self.shell.request_review(summary, ref, seconds=max(8, seconds))
+                    self.on_command(command)
             case p.State(state="Done"):
                 self.complete()
             case _:
+                # Including confirm.request: whether to ask, and what the card says, is decided here.
                 pass
+
+    def check(self, command: p.Command) -> tuple[p.Command, str]:
+        """The host's own verdict (INV-4). The engine's can make it stricter, never looser."""
+        review = rules.review(command, self.snapshot, self.task, tainted=self.tainted)
+        verdict = rules.stricter(command.verdict, review.command.verdict)
+        reason = review.reason
+        if command.kind in TOOL_KINDS and verdict == "allow":
+            extra = self.tools().needs_review(command)
+            if extra:
+                verdict, reason = "confirm", extra
+        return review.command.model_copy(update={"verdict": verdict}), reason
+
+    def on_command(self, proposed: p.Command) -> None:
+        command, reason = self.check(proposed)
+        self.audit.write(
+            "verdict", "agent", cid=command.cid, kind=command.kind, verdict=command.verdict, reason=reason
+        )
+        if proposed.verdict == "deny":
+            return  # the engine only reported it for the log and is already planning something else
+        summary = rules.describe(command, self.snapshot)
+        if command.verdict == "confirm" and command.kind in TOOL_KINDS:
+            summary += f"\n\nWhy I am asking: {reason}."
+            path = str(command.args.get("path") or "")
+            if path:
+                with contextlib.suppress(OSError, ValueError):
+                    summary += f"\nLocation: {self.tools().resolve(path)}"
+        if not self.drive:
+            note = " (needs your OK)" if command.verdict == "confirm" else ""
+            text = " ".join(summary.split())
+            self.interrupt("stop_button", f"Watch-only. Next I would: {text}{note}", failed=False)
+            return
+        if command.verdict == "deny":
+            self.interrupt("stop_button", f"I stopped: {reason}")
+            return
+        self.pending[command.cid] = command
+        if command.verdict == "allow":
+            self.execute(command)
+            return
+        self.guard.disarm()  # the user needs the mouse to answer
+        self.audit.write("review.shown", "agent", cid=command.cid)
+        seconds = TOOL_REVIEW_S if command.kind in TOOL_KINDS else 8
+        self.shell.request_review(summary, command.cid, seconds=seconds)
+
+    def tools(self, check_running: Callable[[], None] = lambda: None) -> ToolRunner:
+        return ToolRunner(self.workspace, check_running)
 
     def execute(self, command: p.Command, *, approved: bool = False) -> None:
         run, target = self.run_id, self.target
-        assert target is not None
         gate = self.shell.dispatch_gate()
         audit = self.audit
 
         def job(uia: LiveUia) -> None:
             element = None
-            status, detail = "ok", ""
+            status, detail, output = "ok", "", ""
             try:
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
-                if command.kind != "press":
-                    element = uia.resolve(command.target)
-                Executor(gate, target.pid, uia.focus_is_password).run(command, element, approved=approved)
+                if command.kind in TOOL_KINDS:
+                    output = self.tools(gate.check_running).run(command, approved=approved)
+                elif target is None:
+                    raise Precondition("no app is open for clicking or typing")
+                else:
+                    if command.kind != "press":
+                        element = uia.resolve(command.target)
+                    Executor(gate, target.pid, uia.focus_is_password).run(command, element, approved=approved)
             except Precondition as exc:
                 status, detail = "precondition_failed", str(exc)
             except DispatchRefused as exc:
@@ -279,19 +324,34 @@ class Controller(QObject):
             except Exception as exc:
                 status, detail = "error", f"{type(exc).__name__}: {exc}"
             audit.command(command, element, status, detail)
-            self.executed.emit(run, command.cid, status, detail)
+            self.executed.emit(run, command, status, detail, output)
 
         self.worker.submit(job)
 
-    def on_executed(self, run: int, cid: str, status: str, detail: str) -> None:
+    def on_executed(self, run: int, command: Any, status: str, detail: str, output: str) -> None:
         if run != self.run_id or not self.running:
             return
-        self.pending.pop(cid, None)
-        self.link.send(p.ActionResult(ref=cid, status=status, error=detail or None))  # type: ignore[arg-type]
+        self.pending.pop(command.cid, None)
+        if command.kind in ("browse", "shell") and status in ("ok", "precondition_failed"):
+            self.tainted = True  # a web page or a command's output is now in the planner's context
+        self.link.send(
+            p.ActionResult(ref=command.cid, status=status, error=detail or None, output=output or None)  # type: ignore[arg-type]
+        )
         if status in ("blocked", "error"):
             self.interrupt("stop_button", f"I stopped: {detail}")
             return
-        QTimer.singleShot(AFTER_ACTION_MS, self.take_snapshot)
+        opened = command.kind == "open_app" and status == "ok"
+
+        def look() -> None:
+            if run != self.run_id or not self.running:
+                return
+            if opened:  # if what just opened is an app we may click in, plan against it
+                window = allowlist.foreground_window()
+                if window is not None and window.pid != os.getpid() and allowlist.allowed(window, self.apps):
+                    self.target = window
+            self.take_snapshot()
+
+        QTimer.singleShot(AFTER_OPEN_MS if opened else AFTER_ACTION_MS, look)
 
     # ---- review -------------------------------------------------------------------------------------
 
@@ -304,11 +364,12 @@ class Controller(QObject):
         run = self.run_id
 
         def go() -> None:
-            if run != self.run_id or not self.running or self.target is None:
+            if run != self.run_id or not self.running:
                 return
-            front = allowlist.foreground_window()
-            if front is None or front.pid != self.target.pid:
-                allowlist.bring_to_front(self.target.hwnd)
+            if command.kind not in TOOL_KINDS and self.target is not None:
+                front = allowlist.foreground_window()
+                if front is None or front.pid != self.target.pid:
+                    allowlist.bring_to_front(self.target.hwnd)
             try:
                 self.guard.arm()
             except GuardError as exc:
@@ -336,6 +397,9 @@ class Controller(QObject):
         self.guard.disarm()
         self.shell.end_session()
         self.audit.write("task.done", "agent")
+        self.shell.bar.set_answer(self.last_say)
+        self.message("Done.")
+        print(f"updraft: {self.last_say}", flush=True)
         self.finish_exit(failed=False)
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
@@ -362,6 +426,9 @@ class Controller(QObject):
             "keyboard": "you pressed a key",
             "esc_esc": "you pressed Esc twice",
         }
+        if reason == "hook_lost":
+            self.interrupt("hotkey", "I can no longer see your mouse and keyboard, so I stopped. Restart me.")
+            return
         kind = reason if reason in words else "hotkey"
         self.interrupt(kind, f"Paused because {words.get(reason, reason)}. Type continue to carry on.")
 
@@ -434,6 +501,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="open the fixture app as something to try it on")
     parser.add_argument("--task", default="", help="start this task straight away")
     parser.add_argument("--exit-when-done", action="store_true")
+    parser.add_argument(
+        "--workspace",
+        default=str(Path.home() / "UpdraftWorkspace"),
+        help="the folder where Updraft creates files and runs terminal commands",
+    )
     args = parser.parse_args(argv)
 
     app = QApplication(sys.argv[:1])
@@ -460,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def autostart() -> None:
                 ctl.track()
-                if ctl.target is not None:
+                if ctl.target is not None or not args.demo:
                     ctl.on_task(args.task)
                 elif time.monotonic() < deadline:
                     QTimer.singleShot(300, autostart)

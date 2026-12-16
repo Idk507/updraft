@@ -4,7 +4,9 @@
 
 - Working: typed commands end to end (guard, host, engine, command bar, review pill), Watch-only by default, Drive on
   allowlisted apps (ADR 0006). Start with `run.ps1`. Verified live on the fixture app on 2026-12-16.
-- Waiting on: the owner's evaluation of that build.
+- Also working (ADR 0008, verified live 2026-12-16): terminal commands with a Confirm card, creating files and folders
+  in `~/UpdraftWorkspace`, opening VS Code, searching the web in Chrome and answering from the results.
+- Waiting on: the owner's evaluation of that build. Next in that list: read-only email.
 - Next: voice access, see `docs/specs/voice.md` and ADR 0007. Not started.
 - Phase gates below have not been formally measured (`/gate-check`); Updraft-30 and live suites still need a VM.
 

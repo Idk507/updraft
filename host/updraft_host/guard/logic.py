@@ -13,6 +13,15 @@ from updraft_host.input.tag import AGENT_TAG
 VK_ESCAPE = 0x1B
 MOVE_THRESHOLD_PX = 4
 DOUBLE_ESC_SECONDS = 1.0
+HOOK_SILENCE_MS = 500
+
+
+def hooks_missed_input(last_input_tick: int, last_hook_tick: int) -> bool:
+    """True if Windows has seen input clearly later than our hooks last did. Windows removes a low-level hook
+    without telling anyone if a callback is ever too slow, and then INV-1 would be silently gone. Both
+    arguments are GetTickCount values, which wrap around after 49 days."""
+    behind = (last_input_tick - last_hook_tick) & 0xFFFFFFFF
+    return HOOK_SILENCE_MS < behind < 0x80000000
 
 
 @dataclass

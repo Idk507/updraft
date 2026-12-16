@@ -58,3 +58,12 @@ fixtures in `fixtures/`; round-trip tests in `shared/tests/`.
 - The host executes no command while `Local\UpdraftPause` is set or the session is stopped (INV-2), whatever arrives.
 - A command with `verdict: "confirm"` executes only after `confirm.reply` approve with matching `ref` (INV-5).
 - No message carries secrets, password text or unmasked never-capture pixels (INV-8, INV-9).
+
+
+## Additions for tool actions (2026-12-16, ADR 0008)
+
+Additive within v1. `actions.commands[].kind` gains `shell {command}`, `write_file {path, content}`,
+`make_folder {path}`, `open_app {app, path}` and `browse {query | url}`. `action.result` gains an optional `output`
+string (what the tool printed or read; untrusted data for the planner). A command with `verdict: "deny"` may be sent
+so the host can audit it; the host never runs it. A `uia.snapshot` with `window.hwnd = 0` and no elements means no
+app is bound for clicking.

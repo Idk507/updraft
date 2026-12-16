@@ -13,7 +13,7 @@ provider = "nim"
 model = "qwen/qwen4-35b-a3b"
 fallbacks = ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "thinkingmachines/inkling-2-mini"]
 supports_images = true
-max_tokens = 512
+max_tokens = 1500                        # room for a small file in one write_file step
 temperature = 0.2
 timeout_s = 20
 

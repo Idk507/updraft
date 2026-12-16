@@ -10,6 +10,8 @@ from typing import Any
 
 from updraft_protocol import Command, Element
 
+from updraft_host.tools import redact
+
 
 class AuditLog:
     def __init__(self, directory: Path) -> None:
@@ -24,8 +26,10 @@ class AuditLog:
 
     def command(self, command: Command, element: Element | None, status: str, detail: str = "") -> None:
         args = dict(command.args)
-        if "text" in args:
-            args["text"] = f"<{len(str(args['text']))} characters>"
+        for private in ("text", "content"):
+            if private in args:
+                args[private] = f"<{len(str(args[private]))} characters>"
+        args = {k: redact(v) if isinstance(v, str) else v for k, v in args.items()}
         self.write(
             "command",
             "agent",

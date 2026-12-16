@@ -1,7 +1,8 @@
 # Start Updraft.
 #   .\run.ps1                 Watch-only: it suggests the next step and touches nothing
 #   .\run.ps1 -Demo -Drive    opens the test app and lets Updraft click and type in it
-#   .\run.ps1 -Drive          lets it click and type in Notepad (open Notepad and click into it first)
+#   .\run.ps1 -Drive          terminal commands, files, VS Code, web search in Chrome, and clicking in Notepad.
+#                             It works in the folder %USERPROFILE%\UpdraftWorkspace and asks before risky steps.
 param([switch]$Drive, [switch]$Demo, [string]$Task = "")
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
