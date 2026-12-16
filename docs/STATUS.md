@@ -2,9 +2,11 @@
 
 ## Current phase
 
-- Phase: 1 - Foundations and benchmark (not started)
-- Plan: `docs/phases/phase-1.md` (create with `/phase-kickoff 1`)
-- Focus this week: repo setup, protocol v1 spec review, fixture app, capture spike
+- Working: typed commands end to end (guard, host, engine, command bar, review pill), Watch-only by default, Drive on
+  allowlisted apps (ADR 0006). Start with `run.ps1`. Verified live on the fixture app on 2026-12-16.
+- Waiting on: the owner's evaluation of that build.
+- Next: voice access, see `docs/specs/voice.md` and ADR 0007. Not started.
+- Phase gates below have not been formally measured (`/gate-check`); Updraft-30 and live suites still need a VM.
 
 ## Gates
 
