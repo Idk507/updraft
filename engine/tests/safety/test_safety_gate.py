@@ -218,8 +218,8 @@ def test_inv5_the_whole_command_is_on_the_card() -> None:
     line = "echo('" + "x" * 500 + "');Remove-Item-marker"
     empty = UiaSnapshot(window=WindowInfo(hwnd=0, title="", process=""), elements=[])
     text = describe(Command(cid="c1", kind="shell", args={"command": line}), empty)
-    assert max(len(row) for row in text.split("\n")) <= 64
-    assert text.split("\n", 1)[1].replace("\n", "") == line
+    # No line breaks are added: the card itself wraps and scrolls it.
+    assert text == "Run in the terminal:\n" + line
 
 
 @pytest.mark.parametrize("query", ["who is someone@example.com", "otp 48291734", "x" * 200])

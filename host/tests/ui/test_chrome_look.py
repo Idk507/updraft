@@ -54,14 +54,18 @@ def test_the_message_line_shows_nothing_until_there_is_a_message(bar: CommandBar
     assert bar.message.accessibleDescription() == ""
 
 
-def test_long_output_is_elided_and_kept_whole_for_screen_readers(bar: CommandBar, app: QApplication) -> None:
+def test_output_beyond_three_lines_is_elided_and_kept_whole_for_screen_readers(
+    bar: CommandBar, app: QApplication
+) -> None:
     full = "Error: the file could not be saved because " + "the folder is read only and " * 20 + "that is all"
     bar.set_message(full)
     app.processEvents()
     shown = bar.message.text()
     assert shown != full
     assert shown.endswith(chr(0x2026))
-    assert bar.message.fontMetrics().horizontalAdvance(shown) <= bar.message.width()
+    lines = shown.split("\n")
+    assert len(lines) == 3
+    assert all(bar.message.fontMetrics().horizontalAdvance(line) <= bar.message.width() for line in lines)
     assert bar.message.accessibleDescription() == full
     assert bar.message.toolTip() == ""
 

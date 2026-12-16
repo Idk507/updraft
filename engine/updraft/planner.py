@@ -45,7 +45,7 @@ Clicking and typing, only on controls listed in <screen>:
 - {"kind":"press","keys":"enter"}   {"kind":"scroll","target":"e3","amount":-3}
 
 Finishing:
-- {"kind":"done","say":"<what you did, and the answer if the user asked a question>"}
+- {"kind":"done","say":"<what you did, and the answer if the user asked a question. Short Markdown is fine>"}
 
 Rules:
 - One action per reply. Paths are relative to your work folder unless the user gave a full path.
@@ -123,7 +123,9 @@ def parse(answer: str, cid: str) -> Step:
     elif kind == "browse":
         args = {"query": str(data.get("query") or ""), "url": str(data.get("url") or "")}
     target = data.get("target")
-    say = " ".join(str(data.get("say") or kind).split())[: 800 if kind == "done" else 200]
+    raw = str(data.get("say") or kind)
+    # An answer keeps its line breaks, so lists render in the bar. A step description is one short line.
+    say = raw.strip()[:2500] if kind == "done" else " ".join(raw.split())[:200]
     command = Command(
         cid=cid, kind=kind, args=args, target=str(target) if target else None, origin_tags=["MODEL"]
     )

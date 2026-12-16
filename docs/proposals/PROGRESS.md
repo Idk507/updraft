@@ -4,7 +4,7 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Phases
 
-- [ ] 0. Evals
+- [x] 0. Evals
 - [x] 1. Ask my laptop
 - [ ] 2. New look
 - [ ] 3. Computer use in any app
@@ -22,6 +22,9 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-16: phase 0. 30 task evals in `bench/evals/`. Baseline on 03b94e1: 27/30 and 26/30. After phase 1: 29/30 (one 90 s timeout).
+- 2026-12-16: phase 2 stage 1. New Confirm card, Markdown answers with Copy, restyled bar. Screenshots in `docs/design/screenshots/`.
+  Waiting for the owner to look at it on a real screen. Not started: step history, shadow, bundled font.
 - 2026-12-16: phase 1. `system_info` tool (performance, storage) without a Confirm card: 10/10 diagnostic questions answered
   on the owner's laptop. Confirmed commands may run 15 min with live progress; a 5-minute command completed. Stored-key deny rule.
   Not yet tried: a real large `docker pull`.

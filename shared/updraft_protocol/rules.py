@@ -97,14 +97,6 @@ def _element(snapshot: UiaSnapshot, eid: str | None) -> Element | None:
     return next((e for e in snapshot.elements if e.eid == eid), None)
 
 
-def _wrapped(text: str, width: int = 64) -> str:
-    """Break long lines so that the whole command is on the card: a label cannot wrap text without spaces."""
-    rows = []
-    for line in text.split("\n"):
-        rows += [line[i : i + width] for i in range(0, len(line), width)] or [""]
-    return "\n".join(rows)
-
-
 def describe(command: Command, snapshot: UiaSnapshot) -> str:
     """What the review pill shows. Built from the command and the control it will hit, never from the model's
     own description, so a model that says "Click Save" while clicking Delete is shown
@@ -115,11 +107,10 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
         case "system_info":
             return f"Look at this laptop's {args.get('topic', '')} (reads only)"
         case "shell":
-            return "Run in the terminal:\n" + _wrapped(str(args.get("command", "")))
+            return "Run in the terminal:\n" + str(args.get("command", ""))
         case "write_file":
             content = str(args.get("content", ""))
-            shown = content if len(content) <= 400 else content[:397] + "..."
-            return f"Write the file {args.get('path', '')} ({len(content)} characters):\n{shown}"
+            return f"Write the file {args.get('path', '')} ({len(content)} characters):\n{content}"
         case "make_folder":
             return f"Create the folder {args.get('path', '')}"
         case "open_app":
@@ -127,21 +118,20 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return f"Open the app {args.get('app', '')}" + (f" with {path}" if path else "")
         case "browse":
             if args.get("url"):
-                return f"Open this page in Chrome:\n{str(args['url'])[:500]}"
-            return f"Search the web in Chrome for:\n{str(args.get('query', ''))[:500]}"
+                return f"Open this page in Chrome:\n{args['url']}"
+            return f"Search the web in Chrome for:\n{args.get('query', '')}"
         case _:
             pass
     if command.kind == "press":
         focused = next((e for e in snapshot.elements if e.focused), None)
-        where = f" with {focused.name[:60]!r} focused" if focused is not None and focused.name else ""
+        where = f" with {focused.name!r} focused" if focused is not None and focused.name else ""
         return f"Press {command.args.get('keys', '')}{where}"
     element = _element(snapshot, command.target)
-    name = "an unknown control" if element is None else f"{element.type} {element.name[:60]!r}"
+    name = "an unknown control" if element is None else f"{element.type} {element.name!r}"
     if command.kind == "type":
-        text = str(command.args.get("text", ""))
-        shown = text if len(text) <= 120 else text[:117] + "..."
+        shown = str(command.args.get("text", ""))
         if command.args.get("clear") and element is not None and element.value:
-            old = element.value if len(element.value) <= 80 else element.value[:77] + "..."
+            old = element.value
             return f"Replace {old!r} with {shown!r} in {name}"
         return f"Type {shown!r} into {name}"
     verb = {"click": "Click", "double_click": "Double-click", "scroll": "Scroll"}.get(
@@ -214,6 +204,8 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             url = str(args.get("url") or "")
             if not url and not str(args.get("query") or "").strip():
                 return _result(command, "deny", "R2", "there is nothing to search for")
+            if len(url) + len(str(args.get("query") or "")) > 4000:
+                return _result(command, "deny", "R2", "the address or search is too long to check")
             if url and not re.match(r"https?://", url, re.IGNORECASE):
                 return _result(command, "deny", "R2", "only http and https pages can be opened")
             if tainted:

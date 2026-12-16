@@ -31,56 +31,74 @@ class Tokens:
     border: QColor  # hairline around the card
     text: QColor
     muted: QColor  # secondary text and placeholder; still 4.5:1 on the surface
-    field: QColor  # fill of the text input
+    field: QColor  # fill of code blocks and other inset areas
     control: QColor  # fill of a neutral button
     control_hover: QColor
     control_border: QColor
-    solid: QColor  # fill of Stop, Confirm and a checked toggle
+    outline: QColor  # border of a quiet outlined button (Stop while nothing is running)
+    solid: QColor  # fill of the primary button and a checked toggle
     solid_hover: QColor
     solid_text: QColor
+    danger: QColor  # fill of a destructive confirm
+    danger_hover: QColor
+    danger_text: QColor
+    scrollbar: QColor
     ring: QColor  # keyboard focus ring
     ok: QColor  # status dot hues; the dot's shape and the status word carry the meaning too
     busy: QColor
     wait: QColor
     bad: QColor
+    shadow_alpha: float  # strength of the painted bottom edge of a card; 0 in high contrast
 
 
 DARK = Tokens(
-    surface=QColor("#181818"),
-    border=QColor("#353535"),
-    text=QColor("#ededed"),
-    muted=QColor("#a6a6a6"),
-    field=QColor("#242424"),
-    control=QColor("#2b2b2b"),
-    control_hover=QColor("#383838"),
-    control_border=QColor("#3b3b3b"),
-    solid=QColor("#f4f4f4"),
-    solid_hover=QColor("#d9d9d9"),
+    surface=QColor("#212121"),
+    border=QColor("#383838"),
+    text=QColor("#ececec"),
+    muted=QColor("#ababab"),
+    field=QColor("#2f2f2f"),
+    control=QColor("#2f2f2f"),
+    control_hover=QColor("#3a3a3a"),
+    control_border=QColor("#2f2f2f"),
+    outline=QColor("#454545"),
+    solid=QColor("#ececec"),
+    solid_hover=QColor("#ffffff"),
     solid_text=QColor("#0d0d0d"),
-    ring=QColor("#6ea8fe"),
+    danger=QColor("#ff7a70"),
+    danger_hover=QColor("#ff968e"),
+    danger_text=QColor("#0d0d0d"),
+    scrollbar=QColor("#767676"),
+    ring=QColor("#7ab0ff"),
     ok=QColor("#3ecf8e"),
-    busy=QColor("#6ea8fe"),
+    busy=QColor("#7ab0ff"),
     wait=QColor("#f0b44c"),
-    bad=QColor("#ff6b6b"),
+    bad=QColor("#ff7a70"),
+    shadow_alpha=0.34,
 )
 
 LIGHT = Tokens(
     surface=QColor("#ffffff"),
-    border=QColor("#dedede"),
+    border=QColor("#e1e1e1"),
     text=QColor("#0d0d0d"),
     muted=QColor("#5d5d5d"),
-    field=QColor("#f3f3f3"),
-    control=QColor("#f1f1f1"),
-    control_hover=QColor("#e4e4e4"),
-    control_border=QColor("#e2e2e2"),
+    field=QColor("#f4f4f4"),
+    control=QColor("#f4f4f4"),
+    control_hover=QColor("#eaeaea"),
+    control_border=QColor("#f4f4f4"),
+    outline=QColor("#dcdcdc"),
     solid=QColor("#0d0d0d"),
-    solid_hover=QColor("#363636"),
+    solid_hover=QColor("#2e2e2e"),
     solid_text=QColor("#ffffff"),
+    danger=QColor("#b42318"),
+    danger_hover=QColor("#912018"),
+    danger_text=QColor("#ffffff"),
+    scrollbar=QColor("#8a8a8a"),
     ring=QColor("#2563eb"),
-    ok=QColor("#12805c"),
+    ok=QColor("#0f7a55"),
     busy=QColor("#2563eb"),
-    wait=QColor("#9a6200"),
-    bad=QColor("#c62828"),
+    wait=QColor("#8a5a00"),
+    bad=QColor("#b42318"),
+    shadow_alpha=0.09,
 )
 
 
@@ -98,14 +116,20 @@ def _from_palette(palette: QPalette) -> Tokens:
         control=palette.color(role.Button),
         control_hover=palette.color(role.Button),
         control_border=palette.color(role.ButtonText),
+        outline=palette.color(role.ButtonText),
         solid=accent,
         solid_hover=accent,
         solid_text=palette.color(role.HighlightedText),
+        danger=accent,
+        danger_hover=accent,
+        danger_text=palette.color(role.HighlightedText),
+        scrollbar=text,
         ring=accent,
         ok=text,
         busy=text,
         wait=text,
         bad=text,
+        shadow_alpha=0.0,
     )
 
 
@@ -160,30 +184,76 @@ def current() -> Tokens:
     return _cache[1]
 
 
+UI_FAMILIES = ("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI")
+MONO_FAMILIES = ("Cascadia Mono", "Consolas")
+
+# Type scale, logical px (.claude/skills/ui-design/references/tokens.md).
+TITLE_PX = 16
+INPUT_PX = 15
+BODY_PX = 14
+META_PX = 13
+SMALL_PX = 12
+CODE_PX = 13
+
+# Radii.
+BAR_RADIUS = 26
+CARD_RADIUS = 20
+BLOCK_RADIUS = 10
+
+
 def font(base: QFont, pixels: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     out = QFont(base)
-    out.setFamilies(["Segoe UI Variable Text", "Segoe UI", *base.families()])
+    out.setFamilies([*UI_FAMILIES, *base.families()])
     out.setPixelSize(pixels)
     out.setWeight(weight)
     return out
 
 
-def paint_card(widget: QWidget, radius: float) -> None:
-    """The opaque rounded surface with a hairline border. It fills the widget: no shadow, no extra margin."""
+def mono(base: QFont, pixels: int = CODE_PX) -> QFont:
+    """Machine text: commands, paths, code."""
+    out = QFont(base)
+    out.setFamilies(list(MONO_FAMILIES))
+    out.setStyleHint(QFont.StyleHint.Monospace)
+    out.setPixelSize(pixels)
+    out.setWeight(QFont.Weight.Normal)
+    return out
+
+
+def tabular(base: QFont) -> QFont:
+    """Digits of equal width, so a countdown does not jiggle."""
+    out = QFont(base)
+    out.setFeature(QFont.Tag("tnum"), 1)
+    return out
+
+
+def paint_card(widget: QWidget, radius: float, *, focused: bool = False) -> None:
+    """The opaque rounded surface with a hairline border. It fills the widget with no extra margin; depth is
+    a soft darker edge inside the last two pixels, because a real shadow would change the window rect."""
     t = current()
     painter = QPainter(widget)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(t.border, 1.0))
-    painter.setBrush(t.surface)
     rect = QRectF(widget.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
     r = min(radius, rect.height() / 2)
-    painter.drawRoundedRect(rect, r, r)
+    body = rect
+    if t.shadow_alpha > 0:
+        painter.setPen(Qt.PenStyle.NoPen)
+        for inset, share in ((0.0, 0.55), (1.0, 1.0)):
+            shade = QColor(0, 0, 0)
+            shade.setAlphaF(t.shadow_alpha * share)
+            painter.setBrush(shade)
+            painter.drawRoundedRect(rect.adjusted(0, 0, 0, -inset), r, r)
+        body = rect.adjusted(0, 0, 0, -2)
+    painter.setPen(QPen(t.ring if focused else t.border, 1.5 if focused else 1.0))
+    painter.setBrush(t.surface)
+    painter.drawRoundedRect(body, r, r)
     painter.end()
 
 
 class Kind(Enum):
     SOLID = "solid"
+    DANGER = "danger"
     NEUTRAL = "neutral"
+    OUTLINE = "outline"
     GHOST = "ghost"
 
 
@@ -192,10 +262,11 @@ class Icon(Enum):
     STOP = "stop"
     MIC = "mic"
     MINIMIZE = "minimize"
+    SEND = "send"
 
 
 RING_SPACE = 3  # logical px reserved around the body for the focus ring and the gap inside it
-BODY_HEIGHT = 32
+BODY_HEIGHT = 36
 
 
 class PillButton(QPushButton):
@@ -208,11 +279,21 @@ class PillButton(QPushButton):
         super().__init__(text)
         self._kind = kind
         self._icon_kind = icon
-        self.setFont(font(self.font(), 13, QFont.Weight.DemiBold))
+        self.setFont(font(self.font(), META_PX, QFont.Weight.Medium))
         self.setMinimumHeight(BODY_HEIGHT + 2 * RING_SPACE)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_kind(self, kind: Kind) -> None:
+        """Change the emphasis only: size, text and behaviour stay exactly as they are."""
+        if kind is not self._kind:
+            self._kind = kind
+            self.update()
+
+    @property
+    def kind(self) -> Kind:
+        return self._kind
 
     def _icon_width(self) -> int:
         if self._icon_kind is Icon.NONE:
@@ -233,17 +314,25 @@ class PillButton(QPushButton):
     def paintEvent(self, event: QPaintEvent) -> None:
         t = current()
         hovered = self.underMouse() and self.isEnabled()
-        filled = self._kind is Kind.SOLID or self.isChecked()
+        filled = self._kind in (Kind.SOLID, Kind.DANGER) or self.isChecked()
+        active = hovered or self.isDown()
         border: QColor | None = None
-        if filled:
-            fill = t.solid_hover if hovered or self.isDown() else t.solid
+        fill: QColor | None
+        if filled and self._kind is Kind.DANGER:
+            fill = t.danger_hover if active else t.danger
+            ink = t.danger_text
+        elif filled:
+            fill = t.solid_hover if active else t.solid
             ink = t.solid_text
         elif self._kind is Kind.GHOST:
-            fill = t.control_hover if hovered or self.isDown() else t.control
+            fill = t.control_hover if active else None
             ink = t.text
-            border = t.control_border
+        elif self._kind is Kind.OUTLINE:
+            fill = t.control_hover if active else t.surface
+            ink = t.text
+            border = t.outline
         else:
-            fill = t.control_hover if hovered or self.isDown() else t.control
+            fill = t.control_hover if active else t.control
             ink = t.text
             border = t.control_border
         if not self.isEnabled():
@@ -255,7 +344,7 @@ class PillButton(QPushButton):
         body = outer.adjusted(RING_SPACE, RING_SPACE, -RING_SPACE, -RING_SPACE)
         radius = body.height() / 2
         painter.setPen(QPen(border, 1.0) if border is not None else Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
+        painter.setBrush(fill if fill is not None else Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(
             body if border is None else body.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius
         )
@@ -305,4 +394,7 @@ class PillButton(QPushButton):
                 painter.drawLine(QPointF(0, 5.5), QPointF(0, 8))
             elif self._icon_kind is Icon.MINIMIZE:
                 painter.drawLine(QPointF(-5.5, 0), QPointF(5.5, 0))
+            elif self._icon_kind is Icon.SEND:
+                painter.drawLine(QPointF(0, 6.5), QPointF(0, -6.5))
+                painter.drawPolyline([QPointF(-5.2, -1.3), QPointF(0, -6.5), QPointF(5.2, -1.3)])
         painter.restore()

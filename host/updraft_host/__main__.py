@@ -399,15 +399,16 @@ class Controller(QObject):
         if proposed.verdict == "deny":
             return  # the engine only reported it for the log and is already planning something else
         summary = rules.describe(command, self.snapshot)
+        why = ""  # kept apart from the summary, so nothing in a command can pass itself off as the reason
         if command.verdict == "confirm" and command.kind in TOOL_KINDS:
-            summary += f"\n\nWhy I am asking: {reason}."
+            why = f"Why I am asking: {reason}."
             path = str(command.args.get("path") or "")
             if path:
                 with contextlib.suppress(OSError, ValueError):
-                    summary += f"\nLocation: {self.tools().resolve(path)}"
+                    why += f"\nLocation: {self.tools().resolve(path)}"
         if not self.drive:
             note = " (needs your OK)" if command.verdict == "confirm" else ""
-            text = " ".join(summary.split())
+            text = " ".join(f"{summary[:600]} {why}".split())
             self.interrupt("stop_button", f"Watch-only. Next I would: {text}{note}", failed=False)
             return
         if command.verdict == "deny":
@@ -420,7 +421,7 @@ class Controller(QObject):
         self.guard.disarm()  # the user needs the mouse to answer
         self.audit.write("review.shown", "agent", cid=command.cid)
         seconds = TOOL_REVIEW_S if command.kind in TOOL_KINDS else 8
-        self.shell.request_review(summary, command.cid, seconds=seconds)
+        self.shell.request_review(summary, command.cid, seconds=seconds, reason=why)
 
     def tools(
         self,

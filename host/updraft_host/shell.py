@@ -350,13 +350,13 @@ class OverlayShell(QObject):
 
     # ---- the review pill ----------------------------------------------------------------------------
 
-    def request_review(self, action: str, action_id: str, seconds: int = 5) -> None:
+    def request_review(self, action: str, action_id: str, seconds: int = 5, *, reason: str = "") -> None:
         """Ask the user to confirm ``action``. Always ends in exactly one of ``review_confirmed`` or
         ``review_cancelled``; if the pill cannot be shown safely the result is a cancel (INV-5)."""
         if self._blocked or self._pill is not None or self._activity is not Activity.RUNNING:
             self.review_cancelled.emit(action_id, "unavailable")
             return
-        pill = ReviewPill(action, self._pill_strings, action_id=action_id, seconds=seconds)
+        pill = ReviewPill(action, self._pill_strings, reason=reason, action_id=action_id, seconds=seconds)
         try:
             guard = win.attach(
                 pill,
