@@ -84,11 +84,15 @@ uv run python -m updraft.tools.nim_check      # list NIM models and measure late
 
 ## Dev-machine safety (Claude Code must follow these)
 
-- Watch-only is the default on this PC. **Drive** mode is allowed here (owner's decision, ADR 0006: no VM yet) with the
-  guard process running and the audit log on. Clicking and typing stay limited to allowlisted apps (default: the fixture
-  app and Notepad). Terminal commands, files, opening apps and web search go through the tools of ADR 0008, with its
-  review rules. Never point Updraft at the user's own browser profile, mail, chat, banking, Settings or admin tools.
-  Live benchmark suites still run only inside a test VM.
+- Updraft **acts by default** (owner's decision 2026-12-19, ADR 0012, which replaces the Watch-only default of ADR 0003
+  and the allowlist of ADR 0006). Watch-only is one setting away. It may click and type in any app except a short
+  denylist (Updraft itself, password managers, Windows Settings and admin tools, terminals). The guard process must be
+  running and the audit log on. Terminal commands, files, opening apps and web search go through the tools of ADR 0008:
+  everyday commands and files in the user's own folders run without a card, deleting, overwriting something that is not
+  copied first, sending, paying and anything after reading untrusted text ask first. Live benchmark suites still run
+  only inside a test VM.
+- When Claude Code tests Updraft live on this PC, aim it only at the fixture app, Notepad, Calculator, a scratch
+  folder and the test VM. Never at the owner's own browser profile, mail, chat, banking or password manager.
 - Never read or print `.env`, `secrets/`, certificates or keys. Use placeholder keys in tests.
 - Do not weaken hooks, permissions or safety invariants to make a test pass; ask the user.
 - Prefer reversible edits; never force-push, `git reset --hard`, or delete outside build folders.

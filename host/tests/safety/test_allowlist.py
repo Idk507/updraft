@@ -8,17 +8,38 @@ def window(process: str, title: str = "Untitled") -> TargetWindow:
     return TargetWindow(hwnd=1, pid=2, title=title, process=process)
 
 
+NARROW = ("fixture", "notepad.exe")  # what --allow can still narrow it to
+
+
 def test_notepad_is_allowed_by_default() -> None:
     assert allowed(window("Notepad.exe"), DEFAULT_APPS)
 
 
+@pytest.mark.parametrize(
+    "process", ["chrome.exe", "Code.exe", "explorer.exe", "Docker Desktop.exe", "WhatsApp.exe"]
+)
+def test_adr0012_ordinary_apps_are_allowed_by_default(process: str) -> None:
+    assert allowed(window(process), DEFAULT_APPS)
+
+
+@pytest.mark.parametrize(
+    "process", ["keepass.exe", "regedit.exe", "SystemSettings.exe", "powershell.exe", "Updraft.exe"]
+)
+def test_adr0012_the_short_denylist_still_applies_by_default(process: str) -> None:
+    assert not allowed(window(process), DEFAULT_APPS)
+
+
 def test_the_fixture_is_allowed_by_its_title() -> None:
-    assert allowed(window("python.exe", "Updraft Fixture"), DEFAULT_APPS)
+    assert allowed(window("python.exe", "Updraft Fixture"), NARROW)
 
 
 @pytest.mark.parametrize("title", ["", "Python 3.12", "Updraft Fixture - evil"])
 def test_any_other_python_window_is_refused(title: str) -> None:
-    assert not allowed(window("python.exe", title), DEFAULT_APPS)
+    assert not allowed(window("python.exe", title), NARROW)
+
+
+def test_a_narrow_list_still_refuses_everything_else() -> None:
+    assert not allowed(window("chrome.exe"), NARROW)
 
 
 @pytest.mark.parametrize("process", sorted(NEVER))

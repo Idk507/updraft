@@ -172,7 +172,11 @@ def main() -> int:
         for raw in sys.stdin:
             word = raw.strip()
             with lock:
-                if word == "arm":
+                if word == "arm" and not logic.may_arm(time.monotonic()):
+                    out.put(
+                        "paused esc_esc"
+                    )  # the user just stopped everything: a late command must not undo it
+                elif word == "arm":
                     seen[0] = int(kernel32.GetTickCount())
                     logic.arm()
                     kernel32.ResetEvent(event)

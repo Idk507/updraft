@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -75,6 +76,14 @@ class World:
         mp.setattr(winapi, "hide_window", lambda h: None)
         mp.setattr(winapi, "require_capture_exclusion_support", lambda: None)
         mp.setattr(win, "find_unexcluded_windows", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def ui_state_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Where the orb and the panel remember their place: a throwaway file, never the real home folder."""
+    path = tmp_path / "ui-state" / "ui.json"
+    monkeypatch.setenv("UPDRAFT_UI_STATE", str(path))
+    return path
 
 
 @pytest.fixture(scope="module")

@@ -1,7 +1,9 @@
 # 0012. Revamp Updraft into an agent that acts: keep the engine, replace the shell and the defaults
 
-- Status: Proposed (2026-12-19). Needs the owner's yes on the four decisions in "Safety impact". It would supersede
-  the default in ADR 0003, and the allowlist and watch-only parts of ADR 0006.
+- Status: Accepted (2026-12-19). The owner approved D1 to D4 in chat. Supersedes the default in ADR 0003 and the
+  allowlist and watch-only parts of ADR 0006.
+- Built so far: R1 (act), see the log in docs/proposals/PROGRESS.md. Terminals stay on the denylist, and so does
+  claude.exe: typing into a terminal would bypass the review of terminal commands.
 - Evidence: [docs/research/2026-12-freefall-deep-dive.md](../research/2026-12-freefall-deep-dive.md)
 
 ## Context

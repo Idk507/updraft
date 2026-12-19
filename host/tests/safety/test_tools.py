@@ -20,7 +20,7 @@ def command(kind: str, verdict: str = "allow", **args: Any) -> Command:
 
 @pytest.fixture
 def runner(tmp_path: Path) -> ToolRunner:
-    return ToolRunner(tmp_path / "work", check_running=lambda: None, timeout_s=30)
+    return ToolRunner(tmp_path / "work", check_running=lambda: None, home=tmp_path / "home", timeout_s=30)
 
 
 def test_make_a_folder_and_write_a_file(runner: ToolRunner) -> None:
@@ -29,17 +29,50 @@ def test_make_a_folder_and_write_a_file(runner: ToolRunner) -> None:
     assert (runner.workspace / "demo" / "hello.py").read_text() == "print('hi')\n"
 
 
-def test_inv5_an_existing_file_is_not_overwritten_without_approval(runner: ToolRunner) -> None:
+def test_adr0012_replacing_a_file_keeps_the_old_version(
+    runner: ToolRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UPDRAFT_UNDO", str(tmp_path / "undo"))
     runner.workspace.mkdir()
     existing = runner.workspace / "notes.txt"
     existing.write_text("keep me")
-    cmd = command("write_file", path="notes.txt", content="gone")
-    assert "already exists" in runner.needs_review(cmd)
-    with pytest.raises(DispatchRefused):
-        runner.run(cmd, approved=False)
-    assert existing.read_text() == "keep me"
-    runner.run(cmd, approved=True)
-    assert existing.read_text() == "gone"
+    cmd = command("write_file", path="notes.txt", content="new")
+    assert runner.needs_review(cmd) == ""
+    assert "saved at" in runner.run(cmd, approved=False)
+    assert existing.read_text() == "new"
+    assert [p.read_text() for p in (tmp_path / "undo").glob("*-notes.txt")] == ["keep me"]
+    assert "notes.txt" in (tmp_path / "undo" / "index.jsonl").read_text()
+
+
+def test_adr0012_the_users_own_folders_need_no_approval(runner: ToolRunner, tmp_path: Path) -> None:
+    (tmp_path / "home" / "Desktop").mkdir(parents=True)
+    cmd = command("write_file", path=str(tmp_path / "home" / "Desktop" / "a.txt"), content="hi")
+    assert runner.needs_review(cmd) == ""
+    runner.run(cmd, approved=False)
+    assert (tmp_path / "home" / "Desktop" / "a.txt").read_text() == "hi"
+
+
+def test_adr0012_the_rest_of_the_profile_still_asks(runner: ToolRunner, tmp_path: Path) -> None:
+    for place in ("AppData", ".ssh", "Desktop/../AppData"):
+        cmd = command("write_file", path=str(tmp_path / "home" / place / "x.txt"), content="x")
+        assert "outside" in runner.needs_review(cmd), place
+
+
+@pytest.mark.safety
+def test_inv5_a_link_out_of_a_user_folder_is_followed_before_deciding(
+    runner: ToolRunner, tmp_path: Path
+) -> None:
+    import subprocess
+
+    (tmp_path / "home" / "Desktop").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = tmp_path / "home" / "Desktop" / "out"
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(elsewhere)], capture_output=True)  # noqa: S603, S607
+    if made.returncode != 0:
+        pytest.skip("cannot make a junction here")
+    cmd = command("write_file", path=str(link / "x.txt"), content="x")
+    assert "outside" in runner.needs_review(cmd)
 
 
 @pytest.mark.parametrize("kind", ["write_file", "make_folder", "open_app"])
@@ -163,3 +196,15 @@ def test_a_search_engine_that_asks_for_a_human_check_is_skipped(monkeypatch: pyt
     monkeypatch.setattr(browser, "browse", fake)
     assert browser.search("weather", lambda: None) == "Chennai 27 degrees"
     assert [u.split("/")[2] for u in opened] == ["www.bing.com", "duckduckgo.com"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+def test_adr0012_an_everyday_command_may_run_longer_than_the_unasked_limit(tmp_path: Path) -> None:
+    runner = ToolRunner(tmp_path, lambda: None, timeout_s=1)
+    everyday = Command(
+        cid="c1", kind="shell", args={"command": "Start-Sleep 3; 'done'"}, verdict="allow", reversibility="R1"
+    )
+    assert "done" in runner.run(everyday, approved=False)
+    read_only = everyday.model_copy(update={"reversibility": "R0"})
+    with pytest.raises(Precondition, match="still running"):
+        runner.run(read_only, approved=False)

@@ -313,6 +313,12 @@ def _inside_one_monitor(user32: ctypes.WinDLL, area: Rect) -> bool:
     return bool(m.left <= area[0] and m.top <= area[1] and area[2] <= m.right and area[3] <= m.bottom)
 
 
+def covers_message(hwnd: int) -> str:
+    """The problem text ``window_reachable`` gives when window ``hwnd`` sits above the Stop button. The shell
+    uses it to tell the companion cursor's own click-through window from a real covering window."""
+    return f"window {int(hwnd):#x} covers the Stop button"
+
+
 def _covering_windows(user32: ctypes.WinDLL, hwnd: int, area: Rect) -> list[str]:
     """Visible windows ABOVE ``hwnd`` in z-order whose rectangle overlaps ``area``, whether or not they let
     clicks through: a click-through window over Stop still hides it from the user. Cloaked windows (other
@@ -331,7 +337,7 @@ def _covering_windows(user32: ctypes.WinDLL, hwnd: int, area: Rect) -> list[str]
                 cloaked = wintypes.DWORD(0)
                 _dwmapi().DwmGetWindowAttribute(above, DWMWA_CLOAKED, ctypes.byref(cloaked), 4)
                 if not cloaked.value and not _is_faint(user32, above):
-                    found.append(f"window {int(above):#x} covers the Stop button")
+                    found.append(covers_message(above))
         above = user32.GetWindow(above, GW_HWNDPREV)
     return found
 

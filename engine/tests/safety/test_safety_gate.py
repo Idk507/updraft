@@ -112,10 +112,15 @@ def test_inv5_enter_in_a_single_line_box_needs_review() -> None:
     ).command.verdict == ("confirm")
 
 
-def test_enter_in_a_document_is_an_ordinary_line_break() -> None:
-    assert review(
-        cmd("press", keys="enter"), snap(el("Text", "Document", focused=True)), "x"
-    ).command.verdict == ("allow")
+def test_enter_in_notepad_is_an_ordinary_line_break() -> None:
+    window = WindowInfo(hwnd=1, title="Untitled - Notepad", process="notepad.exe")
+    notepad = UiaSnapshot(window=window, elements=[el("Text", "Document", focused=True)])
+    assert review(cmd("press", keys="enter"), notepad, "x").command.verdict == "allow"
+
+
+def test_enter_in_any_other_document_asks() -> None:
+    other = snap(el("Text", "Document", focused=True))  # a code editor's terminal pane is a Document too
+    assert review(cmd("press", keys="enter"), other, "x").command.verdict == "confirm"
 
 
 def _tool(kind: str, tainted: bool = False, **args: object) -> str:
@@ -138,7 +143,7 @@ def test_reading_inside_the_work_folder_runs_without_asking(line: str) -> None:
         "dir | Remove-Item", "dir\nRemove-Item x", "Get-Content C:\\Users\\me\\x.txt",
         "Get-Content ..\\x", "Get-Content $env:TEMP\\x", "dir (Remove-Item x)", "dir `\nx",
         "Get-Content \\\\server\\share\\x",
-        "git push", "New-Item x", "dir > x", "dir & calc", "Get-ChildItem Env:",
+        "git push", "dir > x", "dir & calc", "Get-ChildItem Env:",
     ],
 )  # fmt: skip
 def test_inv5_any_other_terminal_command_needs_review(line: str) -> None:

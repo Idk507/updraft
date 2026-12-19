@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 from dataclasses import asdict, dataclass
@@ -14,9 +13,12 @@ PATH_ENV = "UPDRAFT_SETTINGS"  # tests point this at a throwaway file
 Mode = Literal["watch", "drive"]
 
 
+VERSION = 2  # 1 was written while Watch-only was the default; a saved "watch" then was not a choice
+
+
 @dataclass(frozen=True)
 class Preferences:
-    mode: Mode = "watch"  # anything unknown or unreadable falls back to Watch-only
+    mode: Mode = "drive"  # ADR 0012: Updraft acts by default; Watch-only is one click away in Settings
 
 
 def path() -> Path:
@@ -25,16 +27,26 @@ def path() -> Path:
 
 
 def load() -> Preferences:
-    with contextlib.suppress(OSError, ValueError):
+    try:
         data = json.loads(path().read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("mode") == "drive":
-            return Preferences(mode="drive")
-    return Preferences()
+    except FileNotFoundError:
+        return Preferences()
+    except (OSError, ValueError):
+        return Preferences(
+            mode="watch"
+        )  # a file that exists but cannot be read: do nothing until it is fixed
+    if not isinstance(data, dict):
+        return Preferences(mode="watch")
+    if data.get("version") != VERSION:
+        return Preferences()
+    return Preferences(mode="drive" if data.get("mode") == "drive" else "watch")  # unclear means do nothing
 
 
 def save(preferences: Preferences) -> None:
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
     fresh = target.with_name(target.name + ".new")
-    fresh.write_text(json.dumps(asdict(preferences), indent=2) + "\n", encoding="utf-8")
+    fresh.write_text(
+        json.dumps({**asdict(preferences), "version": VERSION}, indent=2) + "\n", encoding="utf-8"
+    )
     fresh.replace(target)  # atomic: a crash leaves the old file or the new one, never half of one

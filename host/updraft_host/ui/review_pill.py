@@ -38,7 +38,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTextEdit, QVBoxLayou
 from updraft_host.ui import style, theme
 
 MIN_TARGET = 32
-CARD_WIDTH = 600
+CARD_WIDTH = 520
 PADDING = 20
 DEFAULT_SECONDS = 5
 ARM_DELAY_S = 0.3  # Confirm ignores clicks for this long after the pill appears
@@ -289,6 +289,7 @@ class ReviewPill(QWidget):
         self._action_id = action_id
         self._remaining = seconds
         self._resolved = False
+        self._styled_on_show = False
         self._read: set[_TextBlock] = set()  # blocks that have been shown to their end
         self._clock = clock
         self._arm_delay_s = arm_delay_s
@@ -485,6 +486,9 @@ class ReviewPill(QWidget):
 
     def showEvent(self, event: QShowEvent) -> None:
         self._shown_at = self._clock()  # the stray-click guard counts from when the user can actually see it
+        if not self._styled_on_show:
+            self._styled_on_show = True
+            style.refresh(self)
         super().showEvent(event)
         self._update_more()
 

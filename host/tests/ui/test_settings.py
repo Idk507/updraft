@@ -77,10 +77,11 @@ def test_saving_stores_the_key_and_clears_the_field(make: Any, saved: list[str])
 
 def test_cancel_saves_nothing(make: Any, saved: list[str]) -> None:
     dialog = make()
+    before = preferences.load().mode
     dialog.field.setText(PLACEHOLDER)
-    dialog.drive.setChecked(True)
+    (dialog.watch if before == "drive" else dialog.drive).setChecked(True)  # the other one
     dialog.cancel.click()
-    assert not saved and not dialog.changed and preferences.load().mode == "watch"
+    assert not saved and not dialog.changed and preferences.load().mode == before
 
 
 def test_opening_and_saving_with_nothing_changed_needs_no_restart(make: Any, saved: list[str]) -> None:
@@ -93,10 +94,17 @@ def test_opening_and_saving_with_nothing_changed_needs_no_restart(make: Any, sav
 def test_changing_only_the_mode(make: Any, saved: list[str]) -> None:
     saved.append(PLACEHOLDER)
     dialog = make()
-    assert dialog.watch.isChecked()
-    dialog.drive.setChecked(True)
+    assert dialog.drive.isChecked()  # Updraft acts by default
+    dialog.watch.setChecked(True)
     dialog.save.click()
-    assert dialog.changed and preferences.load().mode == "drive" and saved == [PLACEHOLDER]
+    assert dialog.changed and preferences.load().mode == "watch" and saved == [PLACEHOLDER]
+
+
+def test_the_two_modes_are_named_in_plain_words(make: Any, saved: list[str]) -> None:
+    saved.append(PLACEHOLDER)
+    dialog = make()
+    assert dialog.drive.text() == "Act on my computer"
+    assert dialog.watch.text() == "Watch only: suggest, never act"
 
 
 @pytest.mark.safety

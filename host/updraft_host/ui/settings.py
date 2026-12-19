@@ -114,15 +114,12 @@ class SettingsDialog(QDialog):
         layout.addSpacing(8)
 
         layout.addWidget(self._heading("What Updraft may do"))
-        self.watch = QRadioButton("Only suggest")
-        self.drive = QRadioButton("Do things for me")
+        self.drive = QRadioButton("Act on my computer")
+        self.watch = QRadioButton("Watch only: suggest, never act")
         group = QButtonGroup(self)
-        group.addButton(self.watch)
         group.addButton(self.drive)
+        group.addButton(self.watch)
         (self.drive if self._before.mode == "drive" else self.watch).setChecked(True)
-        layout.addWidget(self.watch)
-        layout.addWidget(self._note("It tells you the next step and touches nothing.", indent=True))
-        layout.addSpacing(4)
         layout.addWidget(self.drive)
         layout.addWidget(
             self._note(
@@ -131,6 +128,9 @@ class SettingsDialog(QDialog):
                 indent=True,
             )
         )
+        layout.addSpacing(4)
+        layout.addWidget(self.watch)
+        layout.addWidget(self._note("It tells you the next step and touches nothing.", indent=True))
         if hotkey:
             layout.addSpacing(8)
             layout.addWidget(self._note(f"Hold {hotkey} to talk to Updraft. Tap it to type."))

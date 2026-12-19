@@ -60,3 +60,12 @@ def apply(widget: QWidget) -> None:
     sheet = stylesheet(theme.current())
     if widget.styleSheet() != sheet:
         widget.setStyleSheet(sheet)
+
+
+def refresh(widget: QWidget) -> None:
+    """Make the style sheet engine read the sheet afresh, even if the text is unchanged. Qt keeps rules per
+    widget address, and after many windows have come and gone a new one can be polished with another palette's
+    rules (seen in a long test run: dark text on a dark card). Called once, when a window is first shown."""
+    sheet = stylesheet(theme.current())
+    widget.setStyleSheet("")
+    widget.setStyleSheet(sheet)

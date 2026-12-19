@@ -9,6 +9,7 @@ is killed (INV-2, INV-3).
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -113,6 +114,7 @@ def _start_menu_shortcut(name: str) -> Path | None:
 class ToolRunner:
     workspace: Path
     check_running: Callable[[], None]
+    home: Path | None = None  # tests point this at a throwaway folder
     timeout_s: float = COMMAND_TIMEOUT_S
     approved_timeout_s: float = APPROVED_TIMEOUT_S
     progress: Callable[[str], None] = lambda _line: (
@@ -122,8 +124,19 @@ class ToolRunner:
     def resolve(self, path: str) -> Path:
         return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
 
+    def roots(self) -> list[Path]:
+        """Where files may be created or replaced without asking: the work folder and the user's own folders,
+        including the OneDrive copies of them."""
+        home = (self.home or Path.home()).resolve()
+        names = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
+        places = [home / name for name in names]
+        places += [
+            home / "OneDrive" / name for name in names
+        ]  # not "OneDrive - <company>": that syncs to an employer
+        return [self.workspace.resolve(), *places]
+
     def inside(self, path: Path) -> bool:
-        return path.is_relative_to(self.workspace.resolve())
+        return any(path.is_relative_to(root) for root in self.roots())
 
     def needs_review(self, command: Command) -> str:
         """What only the disk can tell the rules: a reason to ask the user first, or ""."""
@@ -134,9 +147,9 @@ class ToolRunner:
             except (OSError, ValueError):
                 return "this path could not be checked"
             if not self.inside(target):
-                return "this is outside the work folder"
-            if command.kind == "write_file" and target.exists():
-                return "this file already exists and would be overwritten"
+                return "this is outside the work folder and your own folders"
+            if command.kind == "write_file" and target.is_dir():
+                return "this is a folder, not a file"
             if command.kind == "open_app" and not target.is_dir():
                 return "this is not a folder, and opening a file in an app can run it"
         return ""
@@ -158,7 +171,8 @@ class ToolRunner:
                 case "system_info":
                     return _shorten(system.report(str(args.get("topic", "")), self.check_running))
                 case "shell":
-                    return self._shell(str(args["command"]), approved)
+                    # A command the user confirmed, or an everyday one such as a download, may take minutes.
+                    return self._shell(str(args["command"]), approved or command.reversibility == "R1")
                 case "make_folder":
                     folder = self.resolve(str(args["path"]))
                     folder.mkdir(parents=True, exist_ok=True)
@@ -180,10 +194,39 @@ class ToolRunner:
     def _write(self, path: str, content: str, approved: bool) -> str:
         target = self.resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        # "x" refuses an existing file in the same step that opens it, so nothing is overwritten unasked.
-        with target.open("w" if approved else "x", encoding="utf-8", newline="") as file:
+        if not approved and not self.inside(target.parent.resolve() / target.name):
+            raise Precondition(
+                "the path now points somewhere outside the folders I may write to"
+            )  # a link changed
+        saved = self._keep(target) if target.exists() else None
+        with target.open("w", encoding="utf-8", newline="") as file:
             file.write(content)
-        return f"wrote {len(content)} characters to {target}"
+        note = f" (the old version is saved at {saved})" if saved else ""
+        return f"wrote {len(content)} characters to {target}{note}"
+
+    def _keep(self, target: Path) -> Path:
+        """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older
+        than 30 days are removed."""
+        folder = Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for number in range(1000):
+            copy = folder / f"{stamp}-{number}-{target.name}"
+            try:
+                with copy.open("xb") as out, target.open("rb") as source:
+                    shutil.copyfileobj(source, out)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise Precondition("I could not save the old version first, so I did not replace the file")
+        with (folder / "index.jsonl").open("a", encoding="utf-8") as index:
+            index.write(json.dumps({"time": stamp, "original": str(target), "copy": str(copy)}) + "\n")
+        for old in folder.glob("*-*-*"):
+            with contextlib.suppress(OSError):
+                if old.is_file() and time.time() - old.stat().st_mtime > 30 * 86400:
+                    old.unlink()
+        return copy
 
     def _open(self, app: str, path: str) -> str:
         target = str(self.resolve(path)) if path else ""

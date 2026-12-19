@@ -17,6 +17,7 @@ from updraft_protocol import Command, Element
 
 from updraft_host.input import sendinput as si
 from updraft_host.input.gate import DispatchGate, DispatchRefused
+from updraft_host.input.glide import glide_path
 
 
 class Precondition(RuntimeError):
@@ -59,6 +60,10 @@ class Executor:
     desktop: Callable[[], tuple[int, int, int, int]] = si.virtual_desktop
     sleep: Callable[[float], None] = time.sleep
     char_delay: float = field(default=0.01)
+    glide_ms: int = 0  # 0: the pointer jumps. Otherwise it travels to its target in about this many ms (R4)
+    announce: Callable[[tuple[int, int], tuple[int, int], int], None] | None = (
+        None  # (from, to, ms), for the cursor
+    )
 
     def run(self, command: Command, element: Element | None, *, approved: bool = False) -> None:
         """Perform ``command``. Raises ``DispatchRefused`` or ``Precondition`` otherwise."""
@@ -130,6 +135,8 @@ class Executor:
         desktop = self.desktop()
         self.gate.check("pointer", point)
         self._owns(self.gate.window_at(*point))
+        self._glide(point, desktop)
+        self.gate.check_glide()  # the last pause check was before the previous step and a short sleep
         self.send([si.mouse(0, *point, desktop)])
         self.sleep(0.05)
         where = self.gate.cursor_pos()
@@ -138,6 +145,27 @@ class Executor:
         self.gate.check_cursor()
         self._owns(self.gate.window_at(*where))
         self.send(events(desktop))
+
+    def _glide(self, point: tuple[int, int], desktop: tuple[int, int, int, int]) -> None:
+        """Travel to ``point`` along an ease-out path instead of jumping. The target was already checked; each
+        step on the way checks the pause event again; the final move and the real-position check follow."""
+        if self.glide_ms <= 0:
+            return
+        try:
+            start = self.gate.cursor_pos()
+        except Exception:  # no glide is better than no click; the final move still checks
+            return
+        path = glide_path(start, point)[:-1]  # the last point is sent by the caller
+        if not path:
+            return
+        self.gate.check_glide()  # a glide that starts paused must not even fly the companion cursor
+        if self.announce is not None:
+            with contextlib.suppress(Exception):
+                self.announce(start, point, self.glide_ms)
+        for step in path:
+            self.gate.check_glide()
+            self.send([si.mouse(0, *step, desktop)])
+            self.sleep(self.glide_ms / 1000 / (len(path) + 1))
 
     def _click(self, point: tuple[int, int], *, times: int) -> None:
         def events(desktop: Any) -> list[si.INPUT]:

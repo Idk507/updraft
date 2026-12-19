@@ -104,14 +104,40 @@ def test_inv9_a_store_failure_does_not_repeat_the_key(monkeypatch: pytest.Monkey
     assert caught.value.__cause__ is None
 
 
-@pytest.mark.parametrize("content", [None, "", "not json", "[]", '{"mode": "everything"}', '{"mode": 1}'])
-def test_anything_but_a_clear_choice_of_drive_means_watch_only(
-    content: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "content", ["", "not json", "[]", '{"version": 2, "mode": "everything"}', '{"version": 2, "mode": 1}']
+)
+def test_a_damaged_or_unclear_settings_file_means_watch_only(
+    content: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setenv(preferences.PATH_ENV, str(path))
+    assert preferences.load().mode == "watch"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (None, "drive"),  # a fresh install acts (ADR 0012)
+        ('{"mode": "watch"}', "drive"),  # written before there was a choice: Watch-only was only the default
+        ('{"version": 2, "mode": "watch"}', "watch"),  # a real choice
+        ('{"version": 2, "mode": "drive"}', "drive"),
+    ],
+)
+def test_adr0012_updraft_acts_unless_watch_only_was_chosen(
+    content: str | None, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "settings.json"
     if content is not None:
         path.write_text(content, encoding="utf-8")
     monkeypatch.setenv(preferences.PATH_ENV, str(path))
+    assert preferences.load().mode == expected
+
+
+def test_a_saved_choice_survives_a_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(preferences.PATH_ENV, str(tmp_path / "settings.json"))
+    preferences.save(preferences.Preferences(mode="watch"))
     assert preferences.load().mode == "watch"
 
 

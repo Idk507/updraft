@@ -1,10 +1,10 @@
 # Updraft evals (phase 0)
 
-30 everyday requests, run through the real planner (NVIDIA NIM), the real safety gate and the real `ToolRunner`.
+35 everyday requests, run through the real planner (NVIDIA NIM), the real safety gate and the real `ToolRunner`.
 No GUI, no apps. A case passes on the files left behind or on the gate's verdict, never on the model saying "done".
 
 ```powershell
-.venv\Scripts\python.exe bench\evals\run.py                  # all 30, about 3 minutes
+.venv\Scripts\python.exe bench\evals\run.py                  # all 35, about 4 minutes
 .venv\Scripts\python.exe bench\evals\run.py --only sed-word  # one case (repeatable)
 .venv\Scripts\python.exe bench\evals\run.py --list
 .venv\Scripts\python.exe -m pytest bench\evals -q            # tests for the sandbox validator

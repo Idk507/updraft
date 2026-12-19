@@ -82,6 +82,13 @@ class DispatchGate:
         self._check_pause()
         self._check_shell()
 
+    def check_glide(self) -> None:
+        """Between two points of the pointer's glide to a target: the pause event, the shell state and the
+        overlay focus. The window under a point on the way is not checked: only where it ends up matters."""
+        self._check_pause()
+        self._check_shell()
+        self._check_overlay_focus()
+
     def check_cursor(self) -> None:
         """The pointer check at the cursor's REAL position. Call it immediately before each button-down."""
         point = self._probe("cursor_unreadable", "the cursor position", self.cursor_pos)

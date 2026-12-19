@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import updraft_protocol as p
 from updraft_host.__main__ import Controller
 
 
@@ -20,12 +21,28 @@ def test_inv1_no_task_starts_while_settings_is_open() -> None:
 def test_inv1_the_talk_key_does_not_record_while_settings_is_open() -> None:
     pressed: list[bool] = []
     voice = SimpleNamespace(on_press=lambda: pressed.append(True))
-    host: Any = SimpleNamespace(settings=object(), voice=voice)
+    paused: list[str] = []
+    host: Any = SimpleNamespace(
+        settings=object(), voice=voice, running=False, on_guard_paused=lambda why: paused.append(why)
+    )
     Controller.on_talk_key(host)
     assert not pressed
     host.settings = None
     Controller.on_talk_key(host)
-    assert pressed
+    assert pressed and not paused
+
+
+@pytest.mark.safety
+def test_adr0012_the_talk_keys_still_pause_a_running_task() -> None:
+    paused: list[str] = []
+    host: Any = SimpleNamespace(
+        settings=None,
+        voice=SimpleNamespace(on_press=lambda: None),
+        running=True,
+        on_guard_paused=lambda why: paused.append(why),
+    )
+    Controller.on_talk_key(host)
+    assert paused == ["keyboard"]
 
 
 @pytest.mark.safety
@@ -57,3 +74,18 @@ def test_inv2_quit_stops_a_running_task_before_exiting() -> None:
     )
     Controller.quit(host)
     assert order == ["interrupt", "exit"]
+
+
+@pytest.mark.safety
+def test_inv2_a_click_waiting_for_the_users_hands_is_dropped_after_stop() -> None:
+    armed: list[bool] = []
+    host: Any = SimpleNamespace(
+        run_id=8,
+        running=False,
+        guard=SimpleNamespace(arm=lambda: armed.append(True)),
+        interrupt=lambda *a: None,
+    )
+    click = p.Command(cid="c1", kind="click", args={}, target="e1")
+    Controller.execute(host, click, run_id=7)  # a retry from before Stop
+    Controller.execute(host, click, run_id=8)  # same run, but the task is no longer running
+    assert not armed

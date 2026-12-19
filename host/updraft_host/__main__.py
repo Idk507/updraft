@@ -1,6 +1,6 @@
 """Updraft: the host process and entry point.
 
-    python -m updraft_host                  # the mode chosen in Settings; Watch-only until you change it
+    python -m updraft_host                  # the mode chosen in Settings; it acts unless you pick Watch only
     python -m updraft_host --mode watch     # plans and shows the next step, touches nothing
     python -m updraft_host --mode drive     # acts, only inside allowlisted apps (ADR 0006)
     python -m updraft_host --demo           # also opens the fixture app to try it on
@@ -38,9 +38,10 @@ from updraft_host.audio import Microphone, Recorder, WavFile
 from updraft_host.audit import AuditLog
 from updraft_host.guard.client import GuardClient, GuardError
 from updraft_host.hotkey import Hotkey
-from updraft_host.input import allowlist
+from updraft_host.input import allowlist, glide
 from updraft_host.input.executor import Executor, Precondition
 from updraft_host.input.gate import DispatchRefused
+from updraft_host.input.idle import idle_ms
 from updraft_host.instance import SingleInstance
 from updraft_host.overlay import winapi
 from updraft_host.shell import Activity, OverlayShell, ShellError
@@ -48,11 +49,13 @@ from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner
 from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
+from updraft_host.ui.cursor import CursorState
 from updraft_host.ui.settings import SettingsDialog
 from updraft_host.uia.live import LiveUia
 from updraft_host.voice import Voice
 
 SETTLE_MS = 800  # let the user's hand leave the mouse or keyboard before the guard starts watching
+IDLE_MS = 400  # a click or keystroke waits until the user's hands have been still this long
 AFTER_ACTION_MS = 700  # let the app react before the next snapshot
 AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
 TOOL_REVIEW_S = 30  # a terminal command takes longer to read than a button name
@@ -215,6 +218,10 @@ class Controller(QObject):
 
     def on_talk_key(self) -> None:
         if self.settings is None:  # no recording while the Settings window is open
+            if (
+                self.running
+            ):  # the guard only watches around clicks and typing now, so a running tool is stopped here
+                self.on_guard_paused("keyboard")
             self.voice.on_press()
 
     def on_mic(self, checked: bool) -> None:
@@ -316,7 +323,11 @@ class Controller(QObject):
         try:
             if self.drive:
                 self.shell.start_session()
+                # Clears the guard's pause event, so tools may run, but does not watch the user's input: that
+                # starts only around a click or a keystroke (execute). Esc twice and Stop work throughout.
                 self.guard.arm()
+                self.guard.disarm()
+                self.shell.cursor.set_state(CursorState.WORKING)
         except (ShellError, GuardError) as exc:
             self.shell.end_session()
             self.message(f"I cannot start safely: {exc}")
@@ -410,6 +421,7 @@ class Controller(QObject):
             note = " (needs your OK)" if command.verdict == "confirm" else ""
             text = " ".join(f"{summary[:600]} {why}".split())
             self.interrupt("stop_button", f"Watch-only. Next I would: {text}{note}", failed=False)
+            self.show_where(command)
             return
         if command.verdict == "deny":
             self.interrupt("stop_button", f"I stopped: {reason}")
@@ -434,7 +446,37 @@ class Controller(QObject):
         if run == self.run_id and self.running:  # a command's output: shown, never logged
             self.message(line, log=False)
 
-    def execute(self, command: p.Command, *, approved: bool = False) -> None:
+    def show_where(self, command: p.Command) -> None:
+        """Watch-only: fly the companion cursor to the control the next step would use, and touch nothing."""
+        element = next((e for e in self.snapshot.elements if e.eid == command.target), None)
+        if element is not None:
+            left, top, right, bottom = element.bounds
+            self.shell.cursor.point_at((left + right) // 2, (top + bottom) // 2)
+
+    def execute(
+        self, command: p.Command, *, approved: bool = False, waited: int = 0, run_id: int | None = None
+    ) -> None:
+        if run_id is not None and (run_id != self.run_id or not self.running):
+            return  # stopped or replaced while waiting for the user's hands: never re-arm after Stop
+        if command.kind not in TOOL_KINDS:
+            if (
+                idle_ms() < IDLE_MS
+            ):  # the user is on the mouse or keyboard right now: do not click into their hands
+                if waited >= 8:
+                    self.interrupt(
+                        "mouse", "You are using the mouse or keyboard, so I stopped. Type continue."
+                    )
+                else:
+                    again = functools.partial(
+                        self.execute, command, approved=approved, waited=waited + 1, run_id=self.run_id
+                    )
+                    QTimer.singleShot(250, again)
+                return
+            try:
+                self.guard.arm()  # until the result comes back, the user's own input pauses us (INV-1)
+            except GuardError as exc:
+                self.interrupt("stop_button", str(exc))
+                return
         run, target = self.run_id, self.target
         gate = self.shell.dispatch_gate()
         audit = self.audit
@@ -453,7 +495,13 @@ class Controller(QObject):
                 else:
                     if command.kind != "press":
                         element = uia.resolve(command.target)
-                    Executor(gate, target.pid, uia.focus_is_password).run(command, element, approved=approved)
+                    Executor(
+                        gate,
+                        target.pid,
+                        uia.focus_is_password,
+                        glide_ms=glide.GLIDE_MS,
+                        announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
+                    ).run(command, element, approved=approved)
             except Precondition as exc:
                 status, detail = "precondition_failed", str(exc)
             except DispatchRefused as exc:
@@ -469,7 +517,9 @@ class Controller(QObject):
         if run != self.run_id or not self.running:
             return
         self.pending.pop(command.cid, None)
-        if command.kind in ("browse", "shell", "system_info") and status in ("ok", "precondition_failed"):
+        if command.kind not in TOOL_KINDS:
+            self.guard.disarm()
+        if rules.taints(command.kind, command.args) and status in ("ok", "precondition_failed"):
             self.tainted = True  # a web page or a command's output is now in the planner's context
         self.link.send(
             p.ActionResult(ref=command.cid, status=status, error=detail or None, output=output or None)  # type: ignore[arg-type]
@@ -507,11 +557,6 @@ class Controller(QObject):
                 front = allowlist.foreground_window()
                 if front is None or front.pid != self.target.pid:
                     allowlist.bring_to_front(self.target.hwnd)
-            try:
-                self.guard.arm()
-            except GuardError as exc:
-                self.interrupt("stop_button", str(exc))
-                return
             self.execute(command, approved=True)
 
         QTimer.singleShot(SETTLE_MS, go)
@@ -534,6 +579,7 @@ class Controller(QObject):
         self.guard.disarm()
         self.shell.end_session()
         self.audit.write("task.done", "agent")
+        self.shell.cursor.set_state(CursorState.DONE)
         self.shell.bar.set_answer(self.last_say)
         self.message("Done.")
         print(f"updraft: {self.last_say}", flush=True)
@@ -549,6 +595,7 @@ class Controller(QObject):
         self.guard.disarm()
         self.link.send(p.UserInterrupt(kind=kind, state="paused"))  # type: ignore[arg-type]
         self.shell.pause()
+        self.shell.cursor.set_state(CursorState.PAUSED)
         self.message(text)
         if was_running:
             self.audit.write(
@@ -590,11 +637,8 @@ class Controller(QObject):
         if self.running or self.review_pending():
             return
         self.voice.cancel()
-        if not self.tray.available:
-            self.app.exit(0)
-            return
         self.shell.end_session()
-        self.shell.hide_bar()
+        self.shell.hide_bar()  # collapses to the orb: the way back is always on the screen (ADR 0012)
 
     def finish_exit(self, *, failed: bool) -> None:
         if self.args.exit_when_done:
@@ -690,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
             QTimer.singleShot(0, controller.open_settings)
         link.send(p.SessionStart(session_id=uuid.uuid4().hex, mode=args.mode))
         controller.shell.show_bar()
+        controller.show_for_typing()  # at launch the box is ready: no click needed
         hotkey = controller.hotkey.name
         ready = (
             f"Hold {hotkey} and speak, or type here." if hotkey else "Click the box and tell me what to do."

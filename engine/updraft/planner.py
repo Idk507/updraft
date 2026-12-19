@@ -27,12 +27,18 @@ Tools. Prefer these whenever they can do the job:
 - {"kind":"system_info","topic":"storage"}  what is using the disk space: free space and the biggest folders.
   Read-only, no permission needed. Use it instead of a shell command. After either report, answer with done,
   in plain words, with the numbers.
-- {"kind":"make_folder","path":"demo"}  create a folder inside your work folder
-- {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file in your work folder
+- {"kind":"make_folder","path":"demo"}  create a folder in your work folder, or in the user's Desktop,
+  Documents, Downloads, Pictures, Music or Videos folder (write it as ~/Desktop/demo)
+- {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file, or replace one (the
+  old version is saved automatically). Same places as make_folder, for example ~/Documents/notes.txt
 - {"kind":"shell","command":"python demo/hello.py"}  run ONE PowerShell command, starting in your work folder.
   You get its output back. Keep it under 800 characters. To create files or folders use make_folder
   and write_file.
   A command may run for several minutes, so downloads such as "docker pull nginx" are fine in one step.
+  Everyday commands run at once when written plainly, one command, no ";" or "|", no -Force:
+  "docker pull nginx", "git status", "Move-Item report.txt archive", "Rename-Item a.txt b.txt".
+  Deleting (Remove-Item name) and anything unusual asks the user first: run it on the exact name,
+  there is no need to search for the file first.
 - {"kind":"open_app","app":"vscode","path":"demo"}  open an app. app is one of vscode, chrome, notepad,
   calculator, paint, explorer, or the name of another installed app. "path" is optional: a file or folder.
 - {"kind":"browse","query":"weather in Chennai today"}  search the web in Chrome and get the page text back
@@ -48,7 +54,8 @@ Finishing:
 - {"kind":"done","say":"<what you did, and the answer if the user asked a question. Short Markdown is fine>"}
 
 Rules:
-- One action per reply. Paths are relative to your work folder unless the user gave a full path.
+- One action per reply. Paths are relative to your work folder. Use ~/Desktop/... (or Documents, Downloads,
+  Pictures, Music, Videos) only when the user names that folder.
 - Only use element ids from the CURRENT controls list.
 - Check the history first. Never repeat an action that already succeeded unless the task asks for it.
 - As soon as the task is complete, reply with kind "done". If it cannot be done, reply "done" and say why.

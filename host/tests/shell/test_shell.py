@@ -106,14 +106,18 @@ def test_inv3_a_bar_that_cannot_be_repaired_blocks_the_session_and_pauses(
     assert not shell.bar.isVisible()
 
 
-def test_inv3_minimise_is_ignored_while_the_agent_can_act(shell: OverlayShell) -> None:
+def test_inv3_minimise_while_the_agent_can_act_moves_stop_to_the_orb(shell: OverlayShell) -> None:
+    """Minimise used to be ignored while the agent could act. Now the panel folds away to the orb, but only
+    because the orb carries a Stop that was verified first; there is never a moment without one."""
     shell.show_bar()
     shell.start_session()
     shell.bar.minimize.click()
-    assert shell.bar.isVisible()  # Stop is still on screen
+    assert not shell.bar.isVisible() and shell.orb.isVisible() and shell.is_collapsed
+    assert shell.orb.stop.isVisible() and shell.stop_problems() == []
     shell.end_session()
+    shell.show_bar()
     shell.bar.minimize.click()
-    assert not shell.bar.isVisible()
+    assert not shell.bar.isVisible() and shell.orb.isVisible()
 
 
 def test_inv3_stop_signals_the_pause_event_before_anything_else(shell: OverlayShell, host: Host) -> None:
@@ -623,11 +627,11 @@ def test_inv7_qt_accepts_focus_for_the_bar_only_while_the_user_may_type(shell: O
     shell.show_bar()
     handle = shell.bar.windowHandle()
     flag = Qt.WindowType.WindowDoesNotAcceptFocus
-    assert handle.flags() & flag
+    assert handle.flags() & flag  # nothing takes focus until the user asks: a click on the box, or the hotkey
     shell.focus_bar()
     assert not handle.flags() & flag
     shell.start_session()
-    assert handle.flags() & flag
+    assert handle.flags() & flag  # the agent can act: no focus (INV-7)
 
 
 def test_inv7_giving_focus_back_restores_qts_no_focus_flag(shell: OverlayShell) -> None:
@@ -639,3 +643,28 @@ def test_inv7_giving_focus_back_restores_qts_no_focus_flag(shell: OverlayShell) 
     shell.release_bar_focus()
     assert handle.flags() & Qt.WindowType.WindowDoesNotAcceptFocus
     assert not shell.bar_guard.activation_allowed
+
+
+def test_clicking_the_text_box_lets_the_user_type_when_idle(shell: OverlayShell) -> None:
+    shell.show_bar()
+    shell.pause()  # after Stop: the panel waits for the user, and a click on the box should still work
+    shell.bar_guard.allow_activation(False)
+    shell.bar.typing_requested.emit()
+    assert shell.bar_guard.activation_allowed
+
+
+def test_inv7_clicking_the_text_box_does_nothing_while_the_agent_can_act(shell: OverlayShell) -> None:
+    shell.show_bar()
+    shell.start_session()
+    shell.bar.typing_requested.emit()
+    assert not shell.bar_guard.activation_allowed
+
+
+def test_inv7_a_click_on_the_box_grants_focus_and_starting_revokes_it(shell: OverlayShell) -> None:
+    shell.show_bar()
+    assert not shell.bar_guard.activation_allowed
+    shell.bar.typing_requested.emit()
+    assert shell.bar_guard.activation_allowed
+    shell.start_session()
+    assert not shell.bar_guard.activation_allowed  # the agent can act: no focus at all
+    assert not shell.overlay_can_take_focus()

@@ -22,9 +22,14 @@ class World:
         self.password = False
         self.sent: list[list[si.INPUT]] = []
         self.after_send: Any = None
+        self.follow = False
 
     def send(self, events: Sequence[si.INPUT]) -> None:
         self.sent.append(list(events))
+        if self.follow:  # the real pointer goes where the last absolute move put it
+            for e in events:
+                if e.type == 0:
+                    self.cursor = (round(e.mi.dx * 1920 / 65536 - 0.5), round(e.mi.dy * 1080 / 65536 - 0.5))
         if self.after_send:
             self.after_send(len(self.sent))
 
@@ -206,3 +211,96 @@ def test_inv1_a_partly_injected_combination_releases_its_keys() -> None:
     with pytest.raises(OSError):
         w.executor().run(cmd("press", keys="ctrl+a"), None)
     assert len(w.sent) == 2 and all(e.ki.dwFlags & si.KEY_UP for e in w.sent[1])
+
+
+def _gliding(w: World, told: list[Any] | None = None) -> Executor:
+    ex = w.executor()
+    ex.glide_ms = 250
+    if told is not None:
+        ex.announce = lambda start, end, ms: told.append((start, end, ms))
+    return ex
+
+
+def _moves(w: World) -> list[tuple[int, int]]:
+    out = []
+    for batch in w.sent:
+        for e in batch:
+            if e.type == 0 and not (e.mi.dwFlags & (si.LEFTDOWN | si.LEFTUP)):
+                out.append((round(e.mi.dx * 1920 / 65536 - 0.5), round(e.mi.dy * 1080 / 65536 - 0.5)))
+    return out
+
+
+def test_adr0012_the_pointer_travels_to_its_target_in_steps_and_ends_on_it() -> None:
+    w = World()
+    w.cursor, w.follow = (900, 700), True
+    told: list[Any] = []
+    _gliding(w, told).run(cmd("click"), EDIT)
+    moves = _moves(w)
+    assert len(moves) > 6  # a path, not a jump
+    assert moves[-1] == (50, 20) and buttons(w) == 1
+    xs = [m[0] for m in moves]
+    assert xs == sorted(xs) or xs == sorted(xs, reverse=True)  # one direction
+    assert told == [((900, 700), (50, 20), 250)]
+
+
+def test_adr0012_the_cursor_is_told_where_the_pointer_is_going() -> None:
+    w = World()
+    w.cursor, w.follow = (900, 700), True
+    told: list[Any] = []
+    _gliding(w, told).run(cmd("click"), EDIT)
+    assert told == [((900, 700), (50, 20), 250)]
+    assert len(_moves(w)) > 6 and _moves(w)[-1] == (50, 20)
+
+
+@pytest.mark.safety
+def test_inv2_a_pause_in_the_middle_of_the_glide_stops_it_before_any_click() -> None:
+    w = World()
+    w.cursor = (900, 700)
+    w.after_send = lambda n: setattr(w, "paused", n >= 3)
+    with pytest.raises(DispatchRefused):
+        _gliding(w).run(cmd("click"), EDIT)
+    assert buttons(w) == 0 and len(w.sent) == 3
+
+
+@pytest.mark.safety
+def test_inv7_the_glide_stops_if_an_overlay_takes_focus() -> None:
+    w = World()
+    w.cursor = (900, 700)
+    ex = _gliding(w)
+    ex.gate.overlay_can_take_focus = lambda: w.after_send is None and len(w.sent) >= 2
+    with pytest.raises(DispatchRefused):
+        ex.run(cmd("click"), EDIT)
+    assert buttons(w) == 0
+
+
+def test_adr0012_without_a_glide_the_pointer_still_jumps() -> None:
+    w = World()
+    w.cursor, w.follow = (900, 700), True
+    w.executor().run(cmd("click"), EDIT)
+    assert len(w.sent) == 2
+
+
+@pytest.mark.safety
+def test_inv2_a_glide_that_starts_paused_tells_the_cursor_nothing_and_sends_nothing() -> None:
+    w = World()
+    w.cursor, w.follow, w.paused = (900, 700), True, True
+    told: list[Any] = []
+    with pytest.raises(DispatchRefused):
+        _gliding(w, told).run(cmd("click"), EDIT)
+    assert told == [] and w.sent == []
+
+
+@pytest.mark.safety
+def test_inv2_the_final_move_is_checked_for_a_pause_too() -> None:
+    w = World()
+    w.cursor, w.follow = (900, 700), True
+    steps = {"n": 0}
+
+    def after(n: int) -> None:
+        steps["n"] = n
+        w.paused = n >= 12  # the last intermediate step has just gone out
+
+    w.after_send = after
+    with pytest.raises(DispatchRefused):
+        _gliding(w).run(cmd("click"), EDIT)
+    assert buttons(w) == 0

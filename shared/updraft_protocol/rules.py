@@ -7,8 +7,10 @@ with ``verdict`` and ``reversibility`` filled in by the rules. Whatever verdict 
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from updraft_protocol.messages import Command, Element, UiaSnapshot, Verdict
 
@@ -56,11 +58,53 @@ MAX_COMMAND_LINES = 12
 # Unicode line separators, and a bare carriage return.
 HIDING_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
 SYSTEM_TOPICS = frozenset({"performance", "storage"})
+# What a moved or created file may be called when it is not plain text: documents and media, never code.
+DOCUMENT_SUFFIXES = (
+    ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".rtf",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".mp3", ".wav", ".mp4", ".mov", ".mkv", ".zip",
+)  # fmt: skip
+PLAIN_EDITORS = frozenset({"notepad.exe"})  # Enter and line breaks there are only text
+TERMINAL_LIKE = re.compile(
+    r"terminal|xterm|command prompt|powershell|\bconsole\b|\bbash\b|\bshell\b", re.IGNORECASE
+)
+# ADR 0012: the user's own folders may be written to without asking. Anything else outside the work folder
+# asks.
+USER_FOLDER = re.compile(
+    r"(?:~|%USERPROFILE%|\$env:USERPROFILE|[A-Za-z]:\\Users\\[^\\/:]+)[\\/]"
+    r"(?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][^\\/:*?\"<>|]+)*[\\/]?",
+    re.IGNORECASE,
+)
+_REF = r"[a-z0-9][a-z0-9._/-]{0,100}(?::[A-Za-z0-9._-]{1,128})?"  # a container image name
+_ARG = (
+    r"(?:~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
+    r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
+)  # a plain path: no options, no spaces, no drive letters
+# Everyday commands that run without a card. One command, literal spaces, no pipes, quotes or variables.
+# Anything that removes or overwrites is not in here, so it asks.
+DOCKER_QUIET = re.compile(
+    rf"docker[ ]+(?:pull[ ]+{_REF}|images|ps(?:[ ]+-a)?|version|info|image[ ]+ls)", re.IGNORECASE
+)
+_NAMED = r"(?:[ ]+-(?:Path|LiteralPath|Name))?"
+_KIND = r"(?:[ ]+-ItemType[ ]+(?:File|Directory))?"
+KNOWN_SAFE_COMMAND = re.compile(
+    rf"{DOCKER_QUIET.pattern}"
+    r"|docker[ ]+(?:volume|network)[ ]+ls|docker[ ]+system[ ]+df"
+    r"|git[ ]+(?:status|log(?:[ ]+--oneline)?|diff|branch|fetch|pull|remote[ ]+-v"
+    rf"|clone[ ]+https://[A-Za-z0-9._~:/@%+-]+(?:[ ]+{_ARG})?)"
+    rf"|New-Item{_KIND}{_NAMED}[ ]+{_ARG}{_KIND}(?:[ ]+-Name[ ]+{_ARG})?"
+    rf"|(?:Move-Item|Rename-Item)(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_ARG}"
+    rf"(?:[ ]+-(?:Destination|NewName))?[ ]+{_ARG}"
+    rf"|(?:mkdir|md)[ ]+{_ARG}"
+    r"|Get-(?:Process|Service|ChildItem|Content|Item|Location|Date|Volume|PSDrive|ComputerInfo|Disk"
+    r"|NetAdapter|NetIPAddress|Command|Help|Host|Uptime)"
+    rf"(?:[ ]+(?:-?[A-Za-z0-9_.-][A-Za-z0-9_.\\/-]*|{_ARG}))*",
+    re.IGNORECASE,
+)
 # INV-9: ways a command can read the saved API key or Updraft's own settings. Refused outright, so there is no
 # card to approve by mistake. Second line of defence: the key is also kept out of every command's environment.
 STORED_SECRETS = re.compile(
     r"\b(cmdkey|vaultcmd|CredRead\w*|CredEnumerate\w*|Get-StoredCredential|PasswordVault|keyring|win32cred)\b"
-    r"|NVIDIA_API_KEY"
+    r"|NVIDIA_API_KEY|Microsoft\.CredentialManager"
     r"|\bupdraf~\d"  # the folder's 8.3 short name
     r"|\.upd\w*[*?]"  # a wildcard that would match the folder
     r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
@@ -72,6 +116,60 @@ _ORDER: dict[Verdict, int] = {"allow": 0, "confirm": 1, "deny": 2}
 
 def stricter(a: Verdict, b: Verdict) -> Verdict:
     return a if _ORDER[a] >= _ORDER[b] else b
+
+
+_WATCHED_FOLDERS = frozenset({"windowspowershell", "powershell", "startup", "start menu", "appdata"})
+
+
+def _safe_paths(line: str) -> bool:
+    """For a command that creates or moves files: every path it names is something plain. A moved or renamed
+    file must not become a script, a module, a profile or a startup item, so both ends are checked."""
+    words = line.split()
+    if words[0].lower() == "git":  # git clone <url> [folder]: only the folder is a path
+        words = ["clone", *words[3:]] if len(words) > 3 else ["clone"]
+    for word in words[1:]:
+        if word.startswith("-") or word.lower() in {"file", "directory"}:
+            continue
+        parts = [x for x in re.split(r"[\\/]+", word) if x not in {"", "~"}]
+        if any(x.startswith(".") or x.lower() in _WATCHED_FOLDERS for x in parts):
+            return False
+        last = parts[-1] if parts else ""
+        if "." in last and (
+            last.endswith(".") or not last.lower().endswith((*PLAIN_SUFFIXES, *DOCUMENT_SUFFIXES))
+        ):
+            return False
+    return True
+
+
+def user_folder_path(path: str) -> bool:
+    """True for a path inside the user's Desktop, Documents, Downloads, Pictures, Music or Videos folder as
+    written. The host also resolves it on disk (links and junctions), so this is only the first filter."""
+    text = path.strip()
+    if ".." in text or not USER_FOLDER.fullmatch(text):
+        return False
+    owner = re.match(r"[A-Za-z]:[\\/]Users[\\/]([^\\/]+)", text)
+    if owner and owner.group(1).lower() != (os.environ.get("USERNAME") or Path.home().name).lower():
+        return False  # another account's folder
+    if any(x.lower() in _WATCHED_FOLDERS for x in re.split(r"[\\/]+", text)):
+        return False  # PowerShell modules and profiles run by themselves
+    return all(
+        not part.endswith((" ", ".")) for part in re.split(r"[\\/]+", text)[2:] if part not in {"", "."}
+    )
+
+
+def taints(kind: str, args: dict[str, object]) -> bool:
+    """True if the result of this command is text from outside that the planner will read (INV-7). The few
+    docker commands that print only names and progress do not count, so a task can pull several images."""
+    if kind in {"browse", "system_info"}:
+        return True
+    if kind == "shell":
+        line = str(args.get("command", "")).strip()
+        if not DOCKER_QUIET.fullmatch(line):
+            return True
+        # An image from another registry can print what its owner likes: only Docker Hub names stay quiet.
+        host = re.match(r"docker[ ]+pull[ ]+([^/ ]+)/", line, re.IGNORECASE)
+        return bool(host and re.search(r"[.:]", host.group(1)))
+    return False
 
 
 def plain_relative(path: str) -> bool:
@@ -166,6 +264,16 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(command, "confirm", "R2", read_first)
             if READ_ONLY_COMMAND.fullmatch(line.strip()) and ".." not in line:
                 return _result(command, "allow", "R0", "listing or reading inside the work folder")
+            safe = line.strip()
+            if (
+                KNOWN_SAFE_COMMAND.fullmatch(safe)
+                and ".." not in line
+                and (
+                    not re.match(r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone", safe, re.IGNORECASE)
+                    or _safe_paths(safe)
+                )
+            ):
+                return _result(command, "allow", "R1", "an everyday command that deletes nothing")
             return _result(command, "confirm", "R2", "a terminal command that may change something")
         case "write_file" | "make_folder":
             path = str(args.get("path", ""))
@@ -177,8 +285,10 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(command, "deny", "R2", "there is no path, or the file is far too big")
             if tainted:
                 return _result(command, "confirm", "R2", read_first)
-            if not plain_relative(path):
-                return _result(command, "confirm", "R2", "this is outside the work folder")
+            if not (plain_relative(path) or user_folder_path(path)):
+                return _result(
+                    command, "confirm", "R2", "this is outside the work folder and your own folders"
+                )
             parts = re.split(r"[\\/]+", path.lower())
             plain = command.kind == "make_folder" or parts[-1].endswith(PLAIN_SUFFIXES)
             if not plain or any(p.startswith(".") for p in parts):
@@ -189,6 +299,20 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             path = str(args.get("path") or "")
             if not app.strip():
                 return _result(command, "deny", "R2", "no app was named")
+            if re.sub(r"\.exe$", "", app.strip()) in {
+                "control",
+                "regedit",
+                "mmc",
+                "taskmgr",
+                "systemsettings",
+                "cmd",
+                "powershell",
+                "pwsh",
+                "credwiz",
+            } or STORED_SECRETS.search(f"{app} {path}"):
+                return _result(
+                    command, "deny", "R2", "Windows' admin tools and stored passwords are off limits"
+                )
             if tainted:
                 return _result(command, "confirm", "R2", read_first)
             if app not in KNOWN_APPS:
@@ -237,8 +361,14 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", f"{keys} would activate {focused.name!r}")
         if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
             return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
-        if keys == "enter" and focused is not None and focused.type == "Edit":
-            return _result(command, "confirm", "R2", "enter in a text box can submit a form or dialog")
+        plain = snapshot.window.process.lower() in PLAIN_EDITORS and focused is not None
+        plain = plain and focused is not None and focused.type == "Document"
+        if keys == "enter" and focused is not None and (focused.type == "Edit" or not plain):
+            return _result(
+                command, "confirm", "R2", "enter in a text box can submit a form, dialog or command"
+            )
+        if keys in {"enter", "space"} and focused is not None and TERMINAL_LIKE.search(focused.name):
+            return _result(command, "deny", "R2", "typing into a terminal skips the review of commands")
         if keys in SAFE_KEYS:
             return _result(command, "allow", "R1", "ordinary editing or navigation key")
         if keys in CONFIRM_KEYS:
@@ -267,6 +397,11 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "deny", "R2", "there is no text to type, or far too much")
         if element.type not in {"Edit", "Document", "ComboBox", "Spinner"}:
             return _result(command, "deny", "R2", f"{element.type} is not a text field")
+        if TERMINAL_LIKE.search(element.name):
+            return _result(command, "deny", "R2", "typing into a terminal skips the review of commands")
+        in_notepad_text = element.type == "Document" and snapshot.window.process.lower() in PLAIN_EDITORS
+        if re.search(r"[\r\n]", text) and not in_notepad_text:
+            return _result(command, "confirm", "R2", "a line break can run a command or send a message")
         if command.args.get("clear") and element.value != "":
             return _result(command, "confirm", "R2", "this would replace the text that is already in the box")
         for label, pattern in RISKY_VALUES:

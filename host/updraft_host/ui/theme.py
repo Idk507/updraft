@@ -165,7 +165,7 @@ def looks_high_contrast(palette: QPalette) -> bool:
     return flat and abs(window.lightness() - palette.color(role.WindowText).lightness()) >= 230
 
 
-_cache: tuple[int, Tokens] | None = None
+_cache: tuple[tuple[int, ...], Tokens] | None = None
 
 
 def tokens_for(palette: QPalette) -> Tokens:
@@ -174,11 +174,18 @@ def tokens_for(palette: QPalette) -> Tokens:
     return DARK if palette.color(QPalette.ColorRole.Window).lightness() < 128 else LIGHT
 
 
+def _palette_key(palette: QPalette) -> tuple[int, ...]:
+    """What the tokens depend on: the palette's own key and the colours they are derived from."""
+    role = QPalette.ColorRole
+    roles = (role.Window, role.WindowText, role.Base, role.Button, role.ButtonText, role.Highlight)
+    return (int(palette.cacheKey()), *(palette.color(r).rgba() for r in roles))
+
+
 def current() -> Tokens:
     """Tokens for the application palette, cached until the palette changes (this is read while painting)."""
     global _cache
     palette = QGuiApplication.palette()
-    key = palette.cacheKey()
+    key = _palette_key(palette)
     if _cache is None or _cache[0] != key:
         _cache = (key, tokens_for(palette))
     return _cache[1]

@@ -1,11 +1,14 @@
 """The command bar: the small floating panel where the user types or speaks to Updraft.
 
 Built to docs/ui/design-spec.md. It owns presentation and input only; it never talks to the engine or
-to Windows. Placement (top centre, snap to corners, hover X) and window flags are applied by the host shell.
+to Windows. Placement (next to the orb, or where the user left it) and window flags are applied by the host
+shell. The panel is compact and can be moved: press on the grip at the top, or on any part of the card that
+is not a control, and drag. Minimise means "collapse to the orb" (the orb is always the way back).
 
 Rules enforced here:
 - Stop is always visible and enabled, in every state (INV-3). Only its emphasis changes with the state.
-- A single Esc never clears what the user typed; Esc twice within one second asks to stop (INV-3).
+- A single Esc never clears what the user typed (while idle it folds the panel away to the orb); Esc twice
+  within one second asks to stop (INV-3).
 - Every control has an accessible name and a Tab stop; colour comes from `theme` tokens only.
 - The area for agent output has reserved space for three lines: new text never resizes the bar or moves Stop.
 - An answer opens below the controls, so it never moves Stop either.
@@ -33,10 +36,12 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QPen,
     QResizeEvent,
+    QShowEvent,
     QTextLayout,
     QTextOption,
 )
@@ -44,13 +49,15 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBox
 
 from updraft_host.ui import style, theme
 from updraft_host.ui.answer_view import AnswerView
+from updraft_host.ui.dragmove import DragMove
 
 DOUBLE_ESC_SECONDS = 1.0
 MIN_TARGET = 32
-BAR_WIDTH = 600
+BAR_WIDTH = 440  # compact: the panel is not allowed to cover the screen
 MESSAGE_LINES = 3
-ANSWER_MAX_HEIGHT = 380
+ANSWER_MAX_HEIGHT = 220  # taller answers scroll inside the panel
 COPIED_MS = 1500
+GRIP_HEIGHT = 16
 
 # Margins of the card. With the 2 px border and 6 px padding of the text field, text starts at x = 20.
 EDGE_LEFT = 12
@@ -100,6 +107,25 @@ class BarStrings:
 
     def label_for(self, state: BarState) -> str:
         return dict(self.states)[state]
+
+
+class _Grip(QWidget):
+    """The handle at the top of the panel. It only paints and shows the move cursor: the press goes on to the
+    panel, which does the dragging, so a drag that starts anywhere on the card behaves the same."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(GRIP_HEIGHT)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.current().outline)
+        w, h = 32.0, 4.0
+        p.drawRoundedRect(QRectF((self.width() - w) / 2, (self.height() - h) / 2 + 2, w, h), h / 2, h / 2)
+        p.end()
 
 
 class _StatusDot(QWidget):
@@ -259,7 +285,13 @@ class CommandBar(QWidget):
     submitted = Signal(str)
     stop_requested = Signal()
     mic_toggled = Signal(bool)
-    minimize_requested = Signal()
+    minimize_requested = Signal()  # collapse to the orb
+    typing_requested = (
+        Signal()
+    )  # the user clicked the text box: the shell lets it take keyboard focus (INV-7)
+    state_changed = Signal(object)  # a BarState: the orb shows the same state
+    moved = Signal()  # while the panel is dragged
+    drag_finished = Signal()  # dropped: the shell saves the place
 
     def __init__(
         self,
@@ -272,8 +304,12 @@ class CommandBar(QWidget):
         self._clock = clock
         self._last_escape: float | None = None
         self._state = BarState.IDLE
+        self._styled_on_show = False
         self.setObjectName("commandBar")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)  # for the rounded corners only
+        self.drag = DragMove(self)
+        self.drag.on_step = self.moved.emit
+        self._grip = _Grip()
 
         self._dot = _StatusDot()
         self.status = QLabel()
@@ -383,8 +419,9 @@ class CommandBar(QWidget):
         self._answer_box.setVisible(False)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 9, 0, 9)
+        layout.setContentsMargins(0, 0, 0, 9)
         layout.setSpacing(0)
+        layout.addWidget(self._grip)
         layout.addLayout(top)
         layout.addLayout(controls)
         layout.addWidget(self._answer_box)
@@ -457,13 +494,43 @@ class CommandBar(QWidget):
             self.update()
         return super().event(event)
 
+    def showEvent(self, event: QShowEvent) -> None:
+        if not self._styled_on_show:
+            self._styled_on_show = True
+            style.refresh(self)
+        super().showEvent(event)
+
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.update()
+        elif event.type() == QEvent.Type.MouseButtonPress and obj is self.input:
+            self.typing_requested.emit()  # a click is how people expect to start typing
         return False
 
     def paintEvent(self, event: QPaintEvent) -> None:
         theme.paint_card(self, theme.BAR_RADIUS, focused=self.input.hasFocus())
+
+    # ---- moving the panel -------------------------------------------------------------------------------
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        # Only presses on the card itself get here: the field, buttons and answer take their own.
+        if self.drag.press(event):
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.drag.move(event):
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self.drag.release(event):
+            self.drag_finished.emit()
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
 
     @property
     def state(self) -> BarState:
@@ -478,6 +545,7 @@ class CommandBar(QWidget):
         self.status.setAccessibleName(label)
         self.status.setAccessibleDescription(state.value)
         self._dot.set_state(state)
+        self.state_changed.emit(state)
         # "Ready" is noise: at rest the space belongs to the hint, if there is one.
         self.status.setVisible(state is not BarState.IDLE)
         self._dot.setVisible(state is not BarState.IDLE)
@@ -508,6 +576,8 @@ class CommandBar(QWidget):
                 self.stop_requested.emit()
             else:
                 self._last_escape = now
+                if self._state not in _BUSY:
+                    self.minimize_requested.emit()  # Esc folds the panel away to the orb; the draft stays
             event.accept()  # a draft is never cleared by Esc
             return
         super().keyPressEvent(event)

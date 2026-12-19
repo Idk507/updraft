@@ -11,17 +11,16 @@ from pathlib import PureWindowsPath
 
 FIXTURE = "fixture"
 FIXTURE_TITLE = "Updraft Fixture"
-DEFAULT_APPS = (FIXTURE, "notepad.exe")
+DEFAULT_APPS = ("*",)  # any app that is not on the list below (ADR 0012); --allow narrows it again
 
-# Never allowed, whatever the command line says (ADR 0006, point 5).
+# Never allowed, whatever the command line says. Updraft itself; password managers; Windows' own admin tools;
+# terminals, because typing into one would bypass the review of terminal commands.
 NEVER = frozenset(
     {
-        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "outlook.exe", "olk.exe",
-        "thunderbird.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe",
-        "whatsapp.exe", "telegram.exe",
-        "systemsettings.exe", "control.exe", "explorer.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
+        "updraft.exe", "updraftworker.exe", "claude.exe",
+        "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe",
+        "systemsettings.exe", "control.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
         "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "mintty.exe",
-        "code.exe", "claude.exe", "updraft.exe", "updraftworker.exe",
     }
 )  # fmt: skip
 
@@ -39,6 +38,8 @@ def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     if not process or process in NEVER:
         return False
     entries = {a.lower() for a in apps}
+    if "*" in entries:
+        return True
     if FIXTURE in entries and process in {"python.exe", "pythonw.exe"} and window.title == FIXTURE_TITLE:
         return True
     return process in entries
