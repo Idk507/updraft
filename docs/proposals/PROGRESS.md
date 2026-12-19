@@ -22,6 +22,8 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-19: demo feedback (watch-only, bar stuck, no way back, bad cursor). Read Freefall; verdict revamp, not rebuild.
+  `docs/research/2026-12-freefall-deep-dive.md`, `docs/adr/0012-revamp-not-rebuild.md` (Proposed). Stages R1 act, R2 orb shell, R4 cursor, R3 sight, R5 speed. Waiting for the owner's four decisions.
 - 2026-12-16: phase 0. 30 task evals in `bench/evals/`. Baseline on 03b94e1: 27/30 and 26/30. After phase 1: 29/30 (one 90 s timeout).
 - 2026-12-16: phase 2 stage 1. New Confirm card, Markdown answers with Copy, restyled bar. Screenshots in `docs/design/screenshots/`.
   Waiting for the owner to look at it on a real screen. Not started: step history, shadow, bundled font.
