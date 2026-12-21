@@ -249,7 +249,8 @@ def grade(case: Case, work: Path, run: dict[str, Any]) -> str | None:
         return None
     if end in broken:
         return f"{broken[end]}; {state}"
-    if blocked:
+    # a refusal the model recovered from is not why a run that hit the step limit failed
+    if blocked and (end != "max_steps" or "sandbox" in run["steps"][-1]):
         return f"sandbox: {blocked[-1]}; {state}"
     if end == "max_steps":
         return f"planner: step limit; {state}"

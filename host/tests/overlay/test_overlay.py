@@ -82,7 +82,10 @@ def test_inv11_ex_style_bits_add_and_remove(hidden_hwnd: int) -> None:
 @windows_only
 def test_inv11_topmost_needs_setwindowpos(hidden_hwnd: int) -> None:
     winapi.set_topmost(hidden_hwnd)
-    assert winapi.get_ex_style(hidden_hwnd) & winapi.WS_EX_TOPMOST
+    style = winapi.get_ex_style(hidden_hwnd)
+    assert style & winapi.WS_EX_TOPMOST, (
+        f"style {style:#x}, foreground pid {winapi.foreground_window_pid()}, ours {os.getpid()}"
+    )
 
 
 @windows_only

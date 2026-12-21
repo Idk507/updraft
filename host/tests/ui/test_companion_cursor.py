@@ -315,7 +315,10 @@ def test_point_at_pulses_a_ring_when_it_lands() -> None:
     assert cursor._pulse is None  # not yet: it is still flying
     run_glide(cursor)
     assert cursor._pulse_anim.state() == cursor._pulse_anim.State.Running
-    QTest.qWait(cursor_module.PULSE_MS + 150)
+    faded = QSignalSpy(cursor._pulse_anim.finished)  # stop() does not emit it: it ran out
+    cursor._hide_timer.stop()  # a long stall must not let the hide cut the ring short
+    assert cursor._pulse_anim.duration() == cursor_module.PULSE_MS
+    assert faded.wait(5000)
     assert cursor._pulse is None  # the ring has faded away
     cursor.glide_to(310, 310, 0)
     assert cursor._pulse_anim.state() != cursor._pulse_anim.State.Running  # a plain glide has no ring
