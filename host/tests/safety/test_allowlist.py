@@ -1,7 +1,7 @@
 """Which windows Updraft may act in (ADR 0006)."""
 
 import pytest
-from updraft_host.input.allowlist import DEFAULT_APPS, NEVER, TargetWindow, allowed
+from updraft_host.input.allowlist import DEFAULT_APPS, NEVER, TargetWindow, allowed, is_opened_window
 
 
 def window(process: str, title: str = "Untitled") -> TargetWindow:
@@ -53,3 +53,16 @@ def test_inv4_an_unreadable_process_is_refused() -> None:
 
 def test_an_empty_allowlist_allows_nothing() -> None:
     assert not allowed(window("notepad.exe"), ())
+
+
+def test_inv8_after_opening_an_app_only_its_own_allowed_window_is_taken() -> None:
+    notepad = TargetWindow(2, 20, "Untitled - Notepad", "Notepad.exe")
+    other = TargetWindow(1, 10, "Inbox", "chrome.exe")
+    settings = TargetWindow(3, 30, "Settings", "SystemSettings.exe")
+    anything = ("*",)
+    assert is_opened_window(notepad, "notepad", 1, anything)
+    assert is_opened_window(notepad, "notepad", 2, anything)  # it was already in front
+    assert not is_opened_window(other, "notepad", 1, anything)  # not up yet
+    assert not is_opened_window(other, "calculator", 1, anything)  # nothing changed
+    assert is_opened_window(other, "calculator", 2, anything)
+    assert not is_opened_window(settings, "settings", 1, anything)  # denylisted

@@ -46,7 +46,7 @@ class Session:
         self.voice = False  # the current task was spoken: nothing in it counts as typed by the user (INV-7)
         self.task: str | None = None
         self.history: list[str] = []
-        self.tainted = False  # this task has read a web page, so every further step needs the user (INV-7)
+        self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self._reading: set[str] = set()  # cids of commands whose output is untrusted text
         self._active = False
         self._generation = 0

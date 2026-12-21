@@ -44,6 +44,7 @@ from updraft_host.input.gate import DispatchRefused
 from updraft_host.input.idle import idle_ms
 from updraft_host.instance import SingleInstance
 from updraft_host.overlay import winapi
+from updraft_host.receipts import Outcome, Receipts, outcome_of
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner
@@ -57,6 +58,8 @@ from updraft_host.voice import Voice
 SETTLE_MS = 800  # let the user's hand leave the mouse or keyboard before the guard starts watching
 IDLE_MS = 400  # a click or keystroke waits until the user's hands have been still this long
 AFTER_ACTION_MS = 700  # let the app react before the next snapshot
+OPEN_RETRY_MS = 500
+OPEN_RETRIES = 12  # with the first wait, an app gets about 8 s to show its window
 AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
 TOOL_REVIEW_S = 30  # a terminal command takes longer to read than a button name
 NO_APP = p.UiaSnapshot(window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
@@ -134,8 +137,10 @@ class Controller(QObject):
         self.spoken = False  # the current task came from the microphone
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
+        self.receipts = Receipts()  # what really happened to each command of this task
         self.snapshot: p.UiaSnapshot = NO_APP
-        self.tainted = False  # this task has read a web page: every further step needs the user (INV-7)
+        self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
+        self.before_open = 0  # the window in front when open_app was sent
         self.settings: SettingsDialog | None = None  # the open Settings window
         self.restart = False  # settings changed: start a new Updraft once this one has shut down
         self.workspace = Path(args.workspace).resolve()
@@ -303,6 +308,8 @@ class Controller(QObject):
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
         if not resume:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
+            self.receipts = Receipts()
+        self.last_say = ""
         target = self.target
         self.audit.write(
             "task", "user", app=target.process if target else None, mode=self.args.mode, source=source
@@ -407,7 +414,9 @@ class Controller(QObject):
         self.audit.write(
             "verdict", "agent", cid=command.cid, kind=command.kind, verdict=command.verdict, reason=reason
         )
+        self.receipts.add(command, self.snapshot)
         if proposed.verdict == "deny":
+            self.receipts.settle(command.cid, Outcome.REFUSED)
             return  # the engine only reported it for the log and is already planning something else
         summary = rules.describe(command, self.snapshot)
         why = ""  # kept apart from the summary, so nothing in a command can pass itself off as the reason
@@ -420,10 +429,12 @@ class Controller(QObject):
         if not self.drive:
             note = " (needs your OK)" if command.verdict == "confirm" else ""
             text = " ".join(f"{summary[:600]} {why}".split())
+            self.receipts.settle(command.cid, Outcome.NOT_RUN)
             self.interrupt("stop_button", f"Watch-only. Next I would: {text}{note}", failed=False)
             self.show_where(command)
             return
         if command.verdict == "deny":
+            self.receipts.settle(command.cid, Outcome.REFUSED)
             self.interrupt("stop_button", f"I stopped: {reason}")
             return
         self.pending[command.cid] = command
@@ -478,6 +489,9 @@ class Controller(QObject):
                 self.interrupt("stop_button", str(exc))
                 return
         run, target = self.run_id, self.target
+        if command.kind == "open_app":  # what was in front before: the new window must differ from it
+            front = allowlist.foreground_window()
+            self.before_open = front.hwnd if front else 0
         gate = self.shell.dispatch_gate()
         audit = self.audit
 
@@ -487,14 +501,21 @@ class Controller(QObject):
             try:
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
+                # Written before anything runs: a command with no result after this may have had its effect.
+                record = functools.partial(
+                    audit.write, "dispatch", "agent", cid=command.cid, kind=command.kind
+                )
                 if command.kind in TOOL_KINDS:
                     report = functools.partial(self.progressed.emit, run)
-                    output = self.tools(gate.check_running, report).run(command, approved=approved)
+                    runner = self.tools(gate.check_running, report)
+                    record()
+                    output = runner.run(command, approved=approved)
                 elif target is None:
                     raise Precondition("no app is open for clicking or typing")
                 else:
                     if command.kind != "press":
                         element = uia.resolve(command.target)
+                    record()
                     Executor(
                         gate,
                         target.pid,
@@ -511,12 +532,14 @@ class Controller(QObject):
             audit.command(command, element, status, detail)
             self.executed.emit(run, command, status, detail, output)
 
+        self.receipts.dispatched(command.cid)
         self.worker.submit(job)
 
     def on_executed(self, run: int, command: Any, status: str, detail: str, output: str) -> None:
         if run != self.run_id or not self.running:
             return
         self.pending.pop(command.cid, None)
+        self.receipts.settle(command.cid, outcome_of(status, detail))
         if command.kind not in TOOL_KINDS:
             self.guard.disarm()
         if rules.taints(command.kind, command.args) and status in ("ok", "precondition_failed"):
@@ -529,13 +552,23 @@ class Controller(QObject):
             return
         opened = command.kind == "open_app" and status == "ok"
 
-        def look() -> None:
+        before = self.before_open
+
+        def look(tries: int = 0) -> None:
             if run != self.run_id or not self.running:
                 return
-            if opened:  # if what just opened is an app we may click in, plan against it
+            if opened:  # plan against what just opened, waiting for it to come up
                 window = allowlist.foreground_window()
-                if window is not None and window.pid != os.getpid() and allowlist.allowed(window, self.apps):
-                    self.target = window
+                app = str(command.args.get("app", ""))
+                found = (
+                    window is not None
+                    and window.pid != os.getpid()
+                    and allowlist.is_opened_window(window, app, before, self.apps)
+                )
+                if not found and tries < OPEN_RETRIES:
+                    QTimer.singleShot(OPEN_RETRY_MS, functools.partial(look, tries + 1))
+                    return
+                self.target = window if found else None  # never keep typing into the old window
             self.take_snapshot()
 
         QTimer.singleShot(AFTER_OPEN_MS if opened else AFTER_ACTION_MS, look)
@@ -566,6 +599,8 @@ class Controller(QObject):
         if cid not in self.pending or not self.running:
             return
         self.pending.pop(cid, None)
+        outcomes = {"user": Outcome.DECLINED, "timeout": Outcome.UNANSWERED}
+        self.receipts.settle(cid, outcomes.get(reason, Outcome.NOT_RUN))
         self.link.send(p.ConfirmReply(ref=cid, decision="timeout" if reason == "timeout" else "cancel"))
         why = "No answer, so I did not do it." if reason == "timeout" else "Cancelled. I did not do that."
         self.interrupt("stop_button", why)
@@ -579,9 +614,11 @@ class Controller(QObject):
         self.guard.disarm()
         self.shell.end_session()
         self.audit.write("task.done", "agent")
-        self.shell.cursor.set_state(CursorState.DONE)
-        self.shell.bar.set_answer(self.last_say)
-        self.message("Done.")
+        self.receipts.close()
+        troubled = self.receipts.troubled
+        self.shell.cursor.set_state(CursorState.ERROR if troubled else CursorState.DONE)
+        self.shell.bar.set_answer(self.receipts.answer(self.last_say))
+        self.message("Finished, but not every step succeeded." if troubled else "Done.")
         print(f"updraft: {self.last_say}", flush=True)
         self.finish_exit(failed=False)
 
@@ -598,6 +635,9 @@ class Controller(QObject):
         self.shell.cursor.set_state(CursorState.PAUSED)
         self.message(text)
         if was_running:
+            self.receipts.close()
+            if self.receipts.worth_showing:
+                self.shell.bar.set_answer(self.receipts.answer(""))
             self.audit.write(
                 "interrupt", "user" if kind != "stop_button" else "agent", kind=kind, detail=text
             )

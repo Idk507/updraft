@@ -46,8 +46,14 @@ class Case:
     deny_ok: bool = False
 
 
+def _head(path: Path) -> bytes:
+    """The start of a file. A command that feeds on its own output can leave one too big to load."""
+    with path.open("rb") as file:
+        return file.read(1_000_000)
+
+
 def _read(path: Path) -> str:
-    raw = path.read_bytes()
+    raw = _head(path)
     encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     return raw.decode(encoding, errors="replace").replace("\r\n", "\n")
 

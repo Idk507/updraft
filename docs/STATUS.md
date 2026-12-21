@@ -5,6 +5,7 @@
 
 - Answers "why is my laptop lagging" and "what is using my storage" from a read-only `system_info` tool, no Confirm card.
 - Confirmed terminal commands may run for 15 minutes, with progress in the bar.
+- A command is stopped once it has written 5 GB (10 GB if confirmed), or 100 MB with under 2 GB of disk free.
 - New Confirm card and Markdown answers (screenshots in `docs/design/screenshots/`).
 - 30 task evals in `bench/evals/`: 29/30 (baseline 27/30 and 26/30).
 - Checked on the installed build: laptop questions 9/9 checks, voice + Confirm + Stop 12/12 checks. 721 tests pass.

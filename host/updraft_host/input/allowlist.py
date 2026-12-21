@@ -33,6 +33,19 @@ class TargetWindow:
     process: str
 
 
+# The process behind an app name the planner can open, where we know it.
+PROCESS_OF = {"notepad": "notepad.exe", "paint": "mspaint.exe", "vscode": "code.exe", "chrome": "chrome.exe"}
+
+
+def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collection[str]) -> bool:
+    """Whether the window now in front is the one ``open_app`` was waiting for, and one we may act in. A known
+    app must be its own process; for any other, the window in front must have changed."""
+    if not allowed(window, apps):
+        return False
+    want = PROCESS_OF.get(app.lower())
+    return window.process.lower() == want if want else window.hwnd != before
+
+
 def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     process = window.process.lower()
     if not process or process in NEVER:

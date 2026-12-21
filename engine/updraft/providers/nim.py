@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+SLOW_FOR_S = 300.0  # how long a model that timed out is tried last
 
 
 class ProviderError(RuntimeError):
@@ -50,11 +53,18 @@ class NimClient:
             raise ProviderError(f"the environment variable {lane.api_key_env} is not set")
         self._headers = {"Authorization": f"Bearer {key}"}
         self._client = client or httpx.AsyncClient()
+        self._slow_until: dict[str, float] = {}  # models that timed out, and until when they go last
+
+    def _order(self) -> list[str]:
+        """The lane's models, those that recently timed out last: waiting for them again on every step made
+        a whole task take minutes."""
+        now = time.monotonic()
+        return sorted(self._lane.models, key=lambda model: self._slow_until.get(model, 0.0) > now)
 
     async def complete(self, messages: list[dict[str, Any]]) -> str:
         """Text of the first answer from the first model in the lane that responds."""
         failures: list[str] = []
-        for model in self._lane.models:
+        for model in self._order():
             try:
                 response = await self._client.post(
                     f"{self._lane.base_url}/chat/completions",
@@ -68,6 +78,8 @@ class NimClient:
                     timeout=self._lane.timeout_s,
                 )
             except httpx.HTTPError as exc:
+                if isinstance(exc, httpx.TimeoutException):
+                    self._slow_until[model] = time.monotonic() + SLOW_FOR_S
                 failures.append(f"{model}: {type(exc).__name__}")
                 continue
             if response.status_code in (401, 403):  # every model uses the same key: no point trying the next

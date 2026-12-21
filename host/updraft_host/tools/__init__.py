@@ -34,9 +34,21 @@ COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
 APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
 MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
 MAX_OUTPUT = 4000
-_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
+MAX_WRITTEN_BYTES = 5_000_000_000  # a command that ran without asking; large clones fit
+APPROVED_MAX_WRITTEN_BYTES = 10_000_000_000  # by one the user confirmed
+MIN_FREE_BYTES = 2_000_000_000  # below this much free space, a command that has written a lot is stopped
+LOW_DISK_WRITTEN_BYTES = 100_000_000  # "a lot"; docker pull stays far under it (its service does the writing)
+_SECRET_NAME = re.compile(
+    r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CONN(?:ECTION)?_?STR|DATABASE_URL|"
+    r"(?:^|_)(?:PAT|COOKIE|DSN)(?:$|_)|(?<!SSH)_AUTH(?:$|_)",
+    re.IGNORECASE,
+)
+_URL_LOGIN = re.compile(r"://[^/\s:@]+:[^/\s@]+@")  # user:password inside an address
 _PACKAGER_NAME = re.compile(r"^(_PYI|_MEI|PYINSTALLER)|^(QT_PLUGIN_PATH|QML2_IMPORT_PATH)$", re.IGNORECASE)
-_SECRET_VALUE = re.compile(r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bghp_\w{16,}|\bAKIA[A-Z0-9]{12,}")
+_SECRET_VALUE = re.compile(
+    r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
+    r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
+)
 
 
 def redact(text: str) -> str:
@@ -49,7 +61,9 @@ def clean_env(env: Mapping[str, str]) -> dict[str, str]:
     return {
         name: value
         for name, value in env.items()
-        if not _SECRET_NAME.search(name) and not _PACKAGER_NAME.search(name)
+        if not _SECRET_NAME.search(name)
+        and not _PACKAGER_NAME.search(name)
+        and (name.upper().endswith("PROXY") or not _URL_LOGIN.search(value))  # a proxy needs its login
     }
 
 
@@ -117,6 +131,11 @@ class ToolRunner:
     home: Path | None = None  # tests point this at a throwaway folder
     timeout_s: float = COMMAND_TIMEOUT_S
     approved_timeout_s: float = APPROVED_TIMEOUT_S
+    max_written: int = MAX_WRITTEN_BYTES
+    approved_max_written: int = APPROVED_MAX_WRITTEN_BYTES
+    min_free: int = MIN_FREE_BYTES
+    low_disk_written: int = LOW_DISK_WRITTEN_BYTES
+    free_bytes: Callable[[Path], int] = lambda path: shutil.disk_usage(path).free
     progress: Callable[[str], None] = lambda _line: (
         None
     )  # told what a running command is doing, about once a second
@@ -172,7 +191,11 @@ class ToolRunner:
                     return _shorten(system.report(str(args.get("topic", "")), self.check_running))
                 case "shell":
                     # A command the user confirmed, or an everyday one such as a download, may take minutes.
-                    return self._shell(str(args["command"]), approved or command.reversibility == "R1")
+                    return self._shell(
+                        str(args["command"]),
+                        long=approved or command.reversibility == "R1",
+                        max_written=self.approved_max_written if approved else self.max_written,
+                    )
                 case "make_folder":
                     folder = self.resolve(str(args["path"]))
                     folder.mkdir(parents=True, exist_ok=True)
@@ -249,11 +272,29 @@ class ToolRunner:
         os.startfile(link)  # noqa: S606 - the user confirmed this app by name
         return f"opened {link.stem}"
 
-    def _shell(self, line: str, approved: bool) -> str:
+    def _check_disk(self, job: Job, max_written: int) -> None:
+        """Stop a command that is filling the disk, for example one that reads its own output file."""
+        written = job.written()
+        reason = ""
+        if written > max_written:
+            reason = f"it had written more than {_size(max_written)} to your disk"
+        elif written > self.low_disk_written:
+            free = []
+            for place in (self.workspace, self.home or Path.home(), Path(tempfile.gettempdir())):
+                with contextlib.suppress(OSError):
+                    free.append(self.free_bytes(place))
+            if free and min(free) < self.min_free:
+                reason = f"your disk has less than {_size(self.min_free)} free and it was still writing"
+        if reason:
+            message = f"I stopped the command because {reason}. What it wrote is still there."
+            self.progress(message)  # on screen for the user, not only in the planner's error
+            raise Precondition(message)
+
+    def _shell(self, line: str, *, long: bool, max_written: int) -> str:
         shell = shutil.which("pwsh") or shutil.which("powershell")
         if shell is None:
             raise Precondition("PowerShell is not available")
-        limit = self.approved_timeout_s if approved else self.timeout_s
+        limit = self.approved_timeout_s if long else self.timeout_s
         # Opened twice: the command writes through one handle and we read its progress through the other.
         descriptor, name = tempfile.mkstemp(prefix="updraft-", suffix=".out")
         job: Job | None = None
@@ -274,6 +315,7 @@ class ToolRunner:
                 try:
                     while process.poll() is None:
                         self.check_running()
+                        self._check_disk(job, max_written)
                         now = time.monotonic()
                         if now - started > limit:
                             raise Precondition(f"the command was still running after {limit:.0f} s")
@@ -303,6 +345,10 @@ class ToolRunner:
         if process.returncode != 0:
             raise Precondition(f"the command failed (exit code {process.returncode}):\n{text}")
         return text or "(the command finished and printed nothing)"
+
+
+def _size(count: int) -> str:
+    return f"{count / 1e9:g} GB" if count >= 1e9 else f"{count / 1e6:g} MB"
 
 
 def _discard(name: str, job: Job | None) -> None:

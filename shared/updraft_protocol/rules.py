@@ -17,12 +17,53 @@ from updraft_protocol.messages import Command, Element, UiaSnapshot, Verdict
 # INV-5: words on a control that mean the action cannot be taken back.
 IRREVERSIBLE = re.compile(
     r"\b(send|delete|remove|erase|discard|trash|buy|purchase|order|pay|checkout|publish|post|share|transfer|"
-    r"submit|install|uninstall|reset|format|overwrite|replace all|sign|confirm|apply|ok|yes|don'?t save)\b",
+    r"submit|install|uninstall|reset|format|overwrite|replace all|sign|confirm|apply|ok|yes|don'?t save|"
+    r"approve|accept|allow|merge|subscribe|unsubscribe|withdraw|revoke|deactivate|deploy|donate|"
+    r"authori[sz]e|grant|place bid|book now)\b",
     re.IGNORECASE,
 )
+_COOKIE_CONSENT = re.compile(
+    r"\b(accept|allow)(?:\s+(?:all|only|the|necessary|essential|optional))*\s+cookies?\b", re.IGNORECASE
+)
+# Opening one of these runs it, so a click that opens it asks. Explorer can hide the ending: a known limit.
+RUNNABLE = re.compile(
+    r"\.(exe|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|msix|appx|lnk|url|scr|reg|hta|jar|pyw|py|cpl|pif|"
+    r"msc|inf|chm)$",
+    re.IGNORECASE,
+)
+# The endings that are run by a single click too (a download bar), without catching a link like "Node.js".
+RUNS_ON_ONE_CLICK = re.compile(r"\.(exe|msi|bat|cmd|ps1|vbs|scr|reg|hta)(?!\w|\.\w)", re.IGNORECASE)
+DELETE_IS_TEXT = frozenset(
+    {"notepad.exe", "winword.exe", "code.exe"}
+)  # Delete in their page only removes text
+# A web address typed without "http://": in an address bar it can carry data out all the same.
+SCHEMELESS_ADDRESS = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|in|me|app|dev|ai|xyz|info|biz|us|eu|fr|jp|br|ca|au|nl|"
+    r"se|ch|cc|pw|icu|cloud|link|live|page|tech|store|ru|cn|uk|de|ly|sh|so|to|gg|tk|top|site|online)"
+    r"(?::\d+)?[/?#]\S+"
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?[/?#]\S*"
+    r"|(?<![:\w/])//[\w-]+(?:\.[\w-]+)+\S*"
+    r"|\bjavascript:\S+|\b(?:file|ftp):/\S*|\bdata:[a-z]+/\S+",
+    re.IGNORECASE,
+)
+# Where a clone or a pull may come from without asking. Anywhere else can be used to carry data out.
+_FAMILIAR_CLONE = re.compile(
+    r"git[ ]+clone[ ]+https://(?:github\.com|gitlab\.com|bitbucket\.org)/\S+(?:[ ]+\S+)?", re.IGNORECASE
+)
+_FAMILIAR_REGISTRIES = frozenset(
+    {"docker.io", "ghcr.io", "mcr.microsoft.com", "nvcr.io", "quay.io", "registry.k8s.io"}
+)
+SAFE_KEYS = frozenset(
+    {
+        "enter", "tab", "shift+tab", "backspace", "delete", "space", "up", "down", "left", "right",
+        "home", "end", "pageup", "pagedown", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+end", "ctrl+home",
+    }
+)  # fmt: skip
+CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n"})
 # INV-7: typed values that could become a URL, path, address, script or amount.
 RISKY_VALUES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a web address", re.compile(r"(https?://|\bwww\.)\S+", re.IGNORECASE)),
+    ("a web address", SCHEMELESS_ADDRESS),
     ("an email address", re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")),
     ("a file path", re.compile(r"([a-zA-Z]:\\|\\\\|%\w+%|\.\.[\\/])\S*")),
     ("an amount of money", re.compile(r"([$€£₹]\s?\d|\b\d+(\.\d+)?\s?(usd|inr|eur|rs)\b)", re.IGNORECASE)),
@@ -32,13 +73,6 @@ RISKY_VALUES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-SAFE_KEYS = frozenset(
-    {
-        "enter", "tab", "shift+tab", "backspace", "delete", "space", "up", "down", "left", "right",
-        "home", "end", "pageup", "pagedown", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+end", "ctrl+home",
-    }
-)  # fmt: skip
-CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n"})
 MAX_TEXT = 2000
 MAX_COMMAND = 800  # a command must fit on the review card: what the user approves is what runs
 MAX_FILE = 100_000
@@ -186,6 +220,24 @@ class Review:
     reason: str
 
 
+def _irreversible(name: str) -> bool:
+    """The control's name says the action cannot be taken back. A cookie banner's Accept does not count."""
+    return IRREVERSIBLE.search(_COOKIE_CONSENT.sub("", name)) is not None
+
+
+def _unfamiliar_source(line: str, task: str) -> bool:
+    """A git clone or docker pull from a place that is neither well known nor named by the user."""
+    words = line.split()
+    verb = [w.lower() for w in words[:2]]
+    if verb == ["git", "clone"] and len(words) > 2:
+        return not _FAMILIAR_CLONE.fullmatch(line) and words[2] not in task.split()
+    if verb == ["docker", "pull"] and len(words) > 2:
+        host, slash, _ = words[2].partition("/")
+        registry = bool(slash) and ("." in host or ":" in host or host.lower() == "localhost")
+        return registry and host.lower() not in _FAMILIAR_REGISTRIES and words[2] not in task.split()
+    return False
+
+
 def _result(command: Command, verdict: str, reversibility: str, reason: str) -> Review:
     updated = command.model_copy(update={"verdict": verdict, "reversibility": reversibility})
     return Review(updated, reason)
@@ -240,7 +292,7 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
 
 def _review_tool(command: Command, tainted: bool, task: str) -> Review:
     args = command.args
-    read_first = "it has read a web page during this task, so it asks before doing anything"
+    read_first = "it has read files, a page or command output in this task, so it asks before doing anything"
     match command.kind:
         case "system_info":
             if str(args.get("topic", "")) not in SYSTEM_TOPICS:
@@ -265,6 +317,9 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             if READ_ONLY_COMMAND.fullmatch(line.strip()) and ".." not in line:
                 return _result(command, "allow", "R0", "listing or reading inside the work folder")
             safe = line.strip()
+            if _unfamiliar_source(safe, task):
+                reason = "fetching from a place you did not name can carry data out"
+                return _result(command, "confirm", "R2", reason)
             if (
                 KNOWN_SAFE_COMMAND.fullmatch(safe)
                 and ".." not in line
@@ -357,7 +412,14 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
         focused = next((e for e in snapshot.elements if e.focused), None)
         if keys == "ctrl+a" and (focused is None or focused.value != ""):
             return _result(command, "confirm", "R2", "selecting everything puts the existing text at risk")
-        if keys in {"enter", "space"} and focused is not None and IRREVERSIBLE.search(focused.name):
+        if keys == "delete":
+            editable = focused is not None and (
+                focused.type in {"Edit", "ComboBox", "Spinner"}
+                or (focused.type == "Document" and snapshot.window.process.lower() in DELETE_IS_TEXT)
+            )
+            if not editable:
+                return _result(command, "confirm", "R2", "delete here can remove files or messages")
+        if keys in {"enter", "space"} and focused is not None and _irreversible(focused.name):
             return _result(command, "confirm", "R2", f"{keys} would activate {focused.name!r}")
         if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
             return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
@@ -385,7 +447,14 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
         return _result(command, "allow", "R0", "scrolling")
 
     if kind in {"click", "double_click"}:
-        if IRREVERSIBLE.search(element.name):
+        if element.type not in {"Edit", "Document"}:  # a double click there only selects a word
+            runs = RUNNABLE if kind == "double_click" else RUNS_ON_ONE_CLICK
+            if HIDING_CHARACTERS.search(element.name):
+                return _result(command, "confirm", "R2", "the name has characters that hide what it is")
+            editor_tree = element.type == "TreeItem" and snapshot.window.process.lower() == "code.exe"
+            if runs.search(element.name.strip()) and not editor_tree:  # an editor opens it
+                return _result(command, "confirm", "R2", f"opening {element.name!r} would run a program")
+        if _irreversible(element.name):
             return _result(command, "confirm", "R2", f"{element.name!r} may not be reversible")
         if not element.name.strip() and element.type in {"Button", "MenuItem", "Hyperlink"}:
             return _result(command, "confirm", "R2", "an unlabelled control: its effect is unknown")
@@ -404,10 +473,19 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", "a line break can run a command or send a message")
         if command.args.get("clear") and element.value != "":
             return _result(command, "confirm", "R2", "this would replace the text that is already in the box")
+        # After reading untrusted text the task's own words are no excuse, except in Notepad's page.
+        strict = tainted and not in_notepad_text
         for label, pattern in RISKY_VALUES:
             for match in pattern.finditer(text):
-                if match.group(0).lower() not in task.lower():
-                    return _result(command, "confirm", "R2", f"this would type {label} that you did not give")
+                if strict or match.group(0).lower() not in task.lower():
+                    reason = f"this would type {label} " + (
+                        "after reading outside text" if strict else "that you did not give"
+                    )
+                    return _result(command, "confirm", "R2", reason)
+        if element.type == "Edit" and element.value and not command.args.get("clear"):
+            for match in SCHEMELESS_ADDRESS.finditer(element.value + text):  # split over two commands
+                if match.end() > len(element.value) and match.group(0).lower() not in task.lower():
+                    return _result(command, "confirm", "R2", "this would complete a web address")
         return _result(command, "allow", "R1", "typing into a text field")
 
     return _result(command, "deny", "R2", f"unknown command kind {kind!r}")

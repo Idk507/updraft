@@ -22,6 +22,15 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-21: S2 receipts, a write limit for commands and the Notepad fix built and reviewed; a model that times out
+  is now tried last for 5 minutes. Evals 28/35 on the backup model (the main one took 40-80 s a call): three failures
+  are cards after a plain `Get-ChildItem`, because any command output marks the task as read-outside-text. Open for
+  the owner: should a names-only listing stop doing that? Not yet tried live: Notepad typing, receipts on screen.
+- 2026-12-21: S2 receipts built (`host/updraft_host/receipts.py`): the answer ends with what the host saw happen, and
+  a `dispatch` audit record is written before each command. Not yet seen in the running app.
+- 2026-12-21: studied NVIDIA NOCA and its five scope controls; take the design, not the code (ADR 0013). Stage S1
+  of [scope-controls.md](scope-controls.md) built. Next: S2 receipts. Open bugs: "type hello in Notepad" wrote a file; in an eval, the grep-todo command grew its output file until the
+  checker ran out of memory (most likely a pipeline reading its own output). Nothing limits how big a command's file gets.
 - 2026-12-19: demo feedback (watch-only, bar stuck, no way back, bad cursor). Read Freefall; verdict revamp, not rebuild.
   `docs/research/2026-12-freefall-deep-dive.md`, `docs/adr/0012-revamp-not-rebuild.md` (Accepted, all four decisions approved). Stages: R1 act, R2 orb shell and R4 gliding cursor are built and reviewed (safety-reviewer, three passes); R3 sight (screenshots) and R5 speed are next. Not yet seen on a real screen: the cursor gliding over a real app, DPI 125/150%. Known: `test_inv11_topmost_needs_setwindowpos` passes in its file but fails when run alone or after other files (desktop-dependent, unrelated to this work).
 - 2026-12-16: phase 0. 30 task evals in `bench/evals/`. Baseline on 03b94e1: 27/30 and 26/30. After phase 1: 29/30 (one 90 s timeout).
