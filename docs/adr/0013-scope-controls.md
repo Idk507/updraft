@@ -24,6 +24,9 @@ replay) follow. S5 (isolation) needs its own ADR.
   cloning or pulling from an unfamiliar place, typing an address the user did not give.
 - Commands no longer inherit variables such as `GH_PAT` or `DATABASE_URL`; a tool that needs one will fail.
 - ADR 0012 behaviour is otherwise unchanged.
+- S3: protocol v1 gains `uia.snapshot.id` and `command.observation`. The host refuses a step whose window or
+  control changed since it was looked at, tells the planner why and looks again. No new cards; an approval is used
+  once. The holes left are listed in the proposal.
 
 ## Safety and latency
 

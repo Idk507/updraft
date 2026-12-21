@@ -94,6 +94,15 @@ def process_name(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def window_pid(hwnd: int) -> int | None:
+    """The process that owns ``hwnd``, or None if there is no such window any more."""
+    user32, _kernel32 = _libs()
+    pid = wintypes.DWORD(0)
+    if not user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid)):
+        return None
+    return int(pid.value) or None
+
+
 def foreground_window() -> TargetWindow | None:
     user32, _kernel32 = _libs()
     hwnd = user32.GetForegroundWindow()

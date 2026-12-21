@@ -1,6 +1,6 @@
 # Proposal: keep Updraft within the user's scope
 
-Stages S1 and S2 built, 2026-12-21 ([ADR 0013](../adr/0013-scope-controls.md)); S3 to S5 not built. Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
+Stages S1 to S3 built, 2026-12-21 ([ADR 0013](../adr/0013-scope-controls.md)); S4 and S5 not built. Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
 
 ## Problem
 
@@ -33,7 +33,7 @@ Ordinary tasks must not get a new card. A control that makes Updraft ask about e
 | --- | --- | --- |
 | **S1 Close silent holes** | Ask before: double-click on a program or script; `delete` outside a text box; more irreversible words; `git clone` or `docker pull` from an unfamiliar host; typing a schemeless address with a path or query that the user did not give. Strip more credential variables, also for Chrome and Start-menu apps. | A test per rule; the 35 evals do not get worse; no new card in the ordinary-task tests |
 | **S2 Receipts** (control 5) | The host records each action and its outcome, and the final answer shows those facts. "Done" after a failed or absent action says so. No second model. | The Notepad case can no longer claim what did not happen |
-| **S3 Observation binding** (controls 2 and 4) | Each snapshot has an id; a command names it; the host re-checks window and control at dispatch and after a card, else refuses and looks again. An approval is single use. | Tests that swap the control or window between looking and acting |
+| **S3 Observation binding** (controls 2 and 4) | Each snapshot has an id; a command names it; the host re-checks window and control at dispatch and after a card, else refuses and looks again. An approval is single use. | Built. Tests that swap the control or window between looking and acting (`host/tests/safety/test_observation.py`); not yet tried on live apps |
 | **S4 No replay** (control 3) | "Dispatched" is logged before "done". After an interruption the outcome is "unknown" and the planner must look first. Repeating a command that is not safe to repeat asks. | Interrupt tests show no duplicate effect |
 | **S5 Separation** (control 1) | Options to study: restricted token, a second Windows account, Microsoft MXC. Own ADR. | A decision, not code |
 
@@ -57,3 +57,22 @@ Known holes after S1: a harmful button labelled "Continue" or "Next" is still cl
 `github.com` or Docker Hub path; Explorer can hide `.exe`, so a program's name may look like a folder's; a
 configured git remote or `.lfsconfig` can point anywhere; data in a subdomain typed without `http` is not
 recognised.
+
+What S3 binds: a command on a control runs only from the latest snapshot, once, and only if the window (handle and
+process, no other window of that app in front, not newly disabled by a dialog) and the control (type, name,
+automation id, place inside the window within 8 px) are unchanged. A key press needs the same focused control.
+Replacing text also needs the same text as before. An approval works once.
+
+Known holes after S3:
+
+- The check is made once, just before the first input. A change while the pointer glides or text is being typed is
+  not seen; each input is still held to the same process.
+- Something drawn over the control without moving it (an overlay inside a web page, a popup of the same app that
+  does not take focus) is not seen.
+- A control that looks the same but now means something else passes, for example the same "OK" under a new message.
+- A tick box or option that changed state is not noticed, so the click flips it back.
+- Terminal, file and web commands act on no control, so their cards are single use but not tied to the screen.
+- A target that keeps renaming or moving itself (a counter in the focused page's title) is refused every time,
+  until the step limit. An app that does not give the focus back after the card gets the key press refused.
+- A step refused when it was about to run shows as failed in the receipts; one refused on arrival is only
+  in the audit log.

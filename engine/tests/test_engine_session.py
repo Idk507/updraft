@@ -55,6 +55,20 @@ async def test_an_allowed_step_is_sent_to_the_host() -> None:
     assert not [m for m in sent if isinstance(m, p.ConfirmRequest)]
 
 
+async def test_inv4_a_command_names_the_snapshot_it_was_planned_from() -> None:
+    sent: list[p.messages.Body] = []
+
+    async def send(body: p.messages.Body) -> None:
+        sent.append(body)
+
+    claimed = '{"say":"Saving","kind":"click","target":"e1","observation":"made-up"}'
+    session = Session(Scripted(claimed), send)
+    await session.handle(p.TextInput(text="save"))
+    await session.handle(snapshot().model_copy(update={"id": "look-7"}))
+    await settle(session)
+    assert [m.commands[0].observation for m in sent if isinstance(m, p.Actions)] == ["look-7"]
+
+
 async def test_inv5_a_delete_is_sent_with_a_confirm_request() -> None:
     session, sent = await drive(Scripted('{"say":"Deleting","kind":"click","target":"e2"}'))
     await settle(session)

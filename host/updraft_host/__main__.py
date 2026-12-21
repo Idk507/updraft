@@ -39,6 +39,7 @@ from updraft_host.audit import AuditLog
 from updraft_host.guard.client import GuardClient, GuardError
 from updraft_host.hotkey import Hotkey
 from updraft_host.input import allowlist, glide
+from updraft_host.input.approval import Approval
 from updraft_host.input.executor import Executor, Precondition
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.input.idle import idle_ms
@@ -52,7 +53,7 @@ from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
 from updraft_host.ui.cursor import CursorState
 from updraft_host.ui.settings import SettingsDialog
-from updraft_host.uia.live import LiveUia
+from updraft_host.uia.live import LiveUia, ScreenChanged
 from updraft_host.voice import Voice
 
 SETTLE_MS = 800  # let the user's hand leave the mouse or keyboard before the guard starts watching
@@ -139,6 +140,9 @@ class Controller(QObject):
         self.last_say = ""
         self.receipts = Receipts()  # what really happened to each command of this task
         self.snapshot: p.UiaSnapshot = NO_APP
+        self.spent = ""  # the snapshot a command has already been taken from: one look, one command
+        self.spent_cid = ""
+        self.card: Approval | None = None  # the command on the Confirm card, until the card is answered
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self.before_open = 0  # the window in front when open_app was sent
         self.settings: SettingsDialog | None = None  # the open Settings window
@@ -342,6 +346,7 @@ class Controller(QObject):
             return
         self.running = True
         self.pending = {}
+        self.snapshot, self.card = NO_APP, None  # a command planned for the last task finds nothing to act on
         self.link.send(p.TextInput(text=text, source=source))  # type: ignore[arg-type]
         self.take_snapshot()
 
@@ -373,6 +378,8 @@ class Controller(QObject):
         if snapshot is None:  # the app was closed: there is nothing to click, but the tools still work
             self.audit.write("target.lost", "agent", detail=error)
             self.target, snapshot = None, NO_APP
+        if not snapshot.id:  # no app: still its own look, so each command says which one it was planned from
+            snapshot = snapshot.model_copy(update={"id": uuid.uuid4().hex})
         self.snapshot = snapshot
         self.link.send(snapshot)
 
@@ -409,7 +416,31 @@ class Controller(QObject):
                 verdict, reason = "confirm", extra
         return review.command.model_copy(update={"verdict": verdict}), reason
 
+    def stale(self, proposed: p.Command) -> bool:
+        """True if ``proposed`` must not be looked at: it repeats a command already taken from this look, or
+        it acts on a control of a look that is no longer the latest one."""
+        if proposed.observation and proposed.observation == self.spent:
+            self.audit.write("command.repeated", "agent", cid=proposed.cid, kind=proposed.kind)
+            if proposed.cid != self.spent_cid:  # another command from a used look: the engine awaits it
+                self.answer_refused(proposed.cid, "one look at the screen is good for one action")
+            return True
+        if proposed.kind in TOOL_KINDS or proposed.observation == self.snapshot.id:
+            return False
+        self.audit.write("command.stale", "agent", cid=proposed.cid, kind=proposed.kind)
+        self.answer_refused(proposed.cid, "it was planned from an older look at the screen")
+        return True
+
+    def answer_refused(self, cid: str, why: str) -> None:
+        """Say why ``cid`` will not run, so the engine does not wait for it, and look again."""
+        if cid in self.pending:
+            return  # that command is still on its way
+        self.link.send(p.ActionResult(ref=cid, status="precondition_failed", error=why))
+        if not self.pending:
+            self.take_snapshot()
+
     def on_command(self, proposed: p.Command) -> None:
+        if proposed.verdict != "deny" and self.stale(proposed):
+            return
         command, reason = self.check(proposed)
         self.audit.write(
             "verdict", "agent", cid=command.cid, kind=command.kind, verdict=command.verdict, reason=reason
@@ -418,6 +449,7 @@ class Controller(QObject):
         if proposed.verdict == "deny":
             self.receipts.settle(command.cid, Outcome.REFUSED)
             return  # the engine only reported it for the log and is already planning something else
+        self.spent, self.spent_cid = proposed.observation, proposed.cid
         summary = rules.describe(command, self.snapshot)
         why = ""  # kept apart from the summary, so nothing in a command can pass itself off as the reason
         if command.verdict == "confirm" and command.kind in TOOL_KINDS:
@@ -444,6 +476,7 @@ class Controller(QObject):
         self.guard.disarm()  # the user needs the mouse to answer
         self.audit.write("review.shown", "agent", cid=command.cid)
         seconds = TOOL_REVIEW_S if command.kind in TOOL_KINDS else 8
+        self.card = Approval(command)
         self.shell.request_review(summary, command.cid, seconds=seconds, reason=why)
 
     def tools(
@@ -465,7 +498,12 @@ class Controller(QObject):
             self.shell.cursor.point_at((left + right) // 2, (top + bottom) // 2)
 
     def execute(
-        self, command: p.Command, *, approved: bool = False, waited: int = 0, run_id: int | None = None
+        self,
+        command: p.Command,
+        *,
+        approval: Approval | None = None,
+        waited: int = 0,
+        run_id: int | None = None,
     ) -> None:
         if run_id is not None and (run_id != self.run_id or not self.running):
             return  # stopped or replaced while waiting for the user's hands: never re-arm after Stop
@@ -479,7 +517,7 @@ class Controller(QObject):
                     )
                 else:
                     again = functools.partial(
-                        self.execute, command, approved=approved, waited=waited + 1, run_id=self.run_id
+                        self.execute, command, approval=approval, waited=waited + 1, run_id=self.run_id
                     )
                     QTimer.singleShot(250, again)
                 return
@@ -501,6 +539,9 @@ class Controller(QObject):
             try:
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
+                approved = approval is not None and approval.take(command)
+                if approval is not None and not approved:
+                    raise DispatchRefused("approval_spent", "that approval was already used (INV-5)")
                 # Written before anything runs: a command with no result after this may have had its effect.
                 record = functools.partial(
                     audit.write, "dispatch", "agent", cid=command.cid, kind=command.kind
@@ -513,8 +554,9 @@ class Controller(QObject):
                 elif target is None:
                     raise Precondition("no app is open for clicking or typing")
                 else:
-                    if command.kind != "press":
-                        element = uia.resolve(command.target)
+                    # Here, after any card and any wait: is this still what was looked at?
+                    front = allowlist.foreground_window()
+                    element = uia.recheck(command, target.pid, front, allowlist.window_pid)
                     record()
                     Executor(
                         gate,
@@ -523,7 +565,7 @@ class Controller(QObject):
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
                     ).run(command, element, approved=approved)
-            except Precondition as exc:
+            except (Precondition, ScreenChanged) as exc:
                 status, detail = "precondition_failed", str(exc)
             except DispatchRefused as exc:
                 status, detail = "blocked", f"{exc.code}: {exc}"
@@ -576,9 +618,11 @@ class Controller(QObject):
     # ---- review -------------------------------------------------------------------------------------
 
     def on_confirmed(self, cid: str) -> None:
-        command = self.pending.get(cid)
-        if command is None or not self.running:
+        approval = self.card
+        if approval is None or approval.command.cid != cid or not self.running:
             return
+        self.card = None  # a card is answered once
+        command = approval.command
         self.audit.write("review.approved", "user", cid=cid)
         self.link.send(p.ConfirmReply(ref=cid, decision="approve"))
         run = self.run_id
@@ -588,9 +632,11 @@ class Controller(QObject):
                 return
             if command.kind not in TOOL_KINDS and self.target is not None:
                 front = allowlist.foreground_window()
-                if front is None or front.pid != self.target.pid:
-                    allowlist.bring_to_front(self.target.hwnd)
-            self.execute(command, approved=True)
+                if front is None or front.pid != self.target.pid:  # back to the window that was looked at
+                    looked = self.snapshot.window.hwnd  # Windows reuses handles: check the owner
+                    still = bool(looked) and allowlist.window_pid(looked) == self.target.pid
+                    allowlist.bring_to_front(looked if still else self.target.hwnd)
+            self.execute(command, approval=approval)
 
         QTimer.singleShot(SETTLE_MS, go)
 
@@ -599,6 +645,7 @@ class Controller(QObject):
         if cid not in self.pending or not self.running:
             return
         self.pending.pop(cid, None)
+        self.card = None
         outcomes = {"user": Outcome.DECLINED, "timeout": Outcome.UNANSWERED}
         self.receipts.settle(cid, outcomes.get(reason, Outcome.NOT_RUN))
         self.link.send(p.ConfirmReply(ref=cid, decision="timeout" if reason == "timeout" else "cancel"))
@@ -610,7 +657,7 @@ class Controller(QObject):
     def complete(self) -> None:
         self.run_id += 1
         self.running = False
-        self.pending = {}
+        self.pending, self.card = {}, None
         self.guard.disarm()
         self.shell.end_session()
         self.audit.write("task.done", "agent")
@@ -627,7 +674,7 @@ class Controller(QObject):
         self.run_id += 1
         self.starting = False
         self.running = False  # before anything that can re-enter through a signal
-        self.pending = {}
+        self.pending, self.card = {}, None
         winapi.set_pause_event()
         self.guard.disarm()
         self.link.send(p.UserInterrupt(kind=kind, state="paused"))  # type: ignore[arg-type]

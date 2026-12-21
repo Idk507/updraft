@@ -137,7 +137,8 @@ class Session:
             # Rules let a few things through when the user typed them themselves. A transcript is not typing.
             typed = "" if self.voice else task
             review = gate.review(step.command, snapshot, typed, tainted=self.tainted)
-            command = review.command
+            # Which look at the screen this was planned from: the host runs it on that one or not at all.
+            command = review.command.model_copy(update={"observation": snapshot.id})
             if p.rules.taints(command.kind, command.args):
                 self._reading.add(command.cid)
             if command.kind == "done":

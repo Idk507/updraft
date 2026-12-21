@@ -84,3 +84,17 @@ for streaming ASR and is not sent.
 `actions.commands[].kind` gains `system_info {topic}` where `topic` is `performance` or `storage`. A read-only report
 about the laptop, produced by the host from a fixed script or a folder scan; the model supplies nothing but the topic.
 Verdict `allow` (R0), or `confirm` once the task is tainted. Its `action.result.output` is untrusted, like any tool output.
+
+## Additions for observation binding (2026-12-21, ADR 0013 S3)
+
+Additive within v1.
+
+- `uia.snapshot` gains `id` (string): the host's name for this one look at the screen, new every time.
+- `actions.commands[]` gains `observation` (string, default empty): the `id` of the snapshot the command was planned
+  from. The engine copies it from the snapshot; anything the model writes there is ignored.
+- The host runs a command on a control (`click`, `double_click`, `type`, `press`, `scroll`) only if `observation` is
+  the latest snapshot's `id` and the window and target (for `press`, the keyboard focus) still match it, checked at
+  dispatch, after any Confirm card. Otherwise it answers `action.result` `precondition_failed` with the reason and
+  sends a new `uia.snapshot`.
+- One snapshot is good for one command: a second command with the same `observation` is ignored (a `deny` report does
+  not count).

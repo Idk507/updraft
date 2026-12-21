@@ -62,6 +62,7 @@ class Element(BaseModel):
 
 class UiaSnapshot(_Body):
     type_name: ClassVar[str] = "uia.snapshot"
+    id: str = ""  # the host's name for this look at the screen; commands planned from it repeat it
     window: WindowInfo
     elements: list[Element]
 
@@ -78,6 +79,7 @@ class Command(BaseModel):
     kind: CommandKind
     args: dict[str, Any] = Field(default_factory=dict)
     target: str | None = None  # an Element.eid from the latest snapshot
+    observation: str = ""  # id of the uia.snapshot it was planned from; set by the engine, never the model
     reversibility: Literal["R0", "R1", "R2"] = "R2"
     origin_tags: list[str] = Field(default_factory=list)
     verdict: Verdict = "deny"

@@ -36,6 +36,7 @@ class Host:
     complete = Controller.complete
     interrupt = Controller.interrupt
     check = Controller.check
+    stale = Controller.stale
 
     def __init__(self, directory: Path, *, drive: bool = True) -> None:
         self.audit = AuditLog(directory)
@@ -44,6 +45,7 @@ class Host:
         self.run_id, self.task, self.last_say = 1, "make a note", ""
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
+        self.spent, self.card = "", None
         self.answers: list[str] = []
         self.messages: list[str] = []
         self.cursors: list[CursorState] = []
