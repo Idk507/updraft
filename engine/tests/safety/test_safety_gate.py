@@ -259,3 +259,173 @@ def test_inv5_select_all_over_existing_text_needs_review() -> None:
     snap = UiaSnapshot(window=WindowInfo(hwnd=1, title="t", process="notepad.exe"), elements=[box])
     command = Command(cid="c1", kind="press", args={"keys": "ctrl+a"})
     assert review(command, snap, "x").command.verdict == "confirm"
+
+
+def _click(name: str, process: str, kind: str = "Button", action: str = "click") -> str:
+    window = WindowInfo(hwnd=1, title="t", process=process)
+    shown = UiaSnapshot(window=window, elements=[el(name, kind)])
+    return review(cmd(action), shown, "tidy my files").command.verdict
+
+
+def _explorer_type(box: str, text: str, task: str = "tidy my files", kind: str = "Edit") -> str:
+    window = WindowInfo(hwnd=1, title="Home", process="explorer.exe")
+    shown = UiaSnapshot(window=window, elements=[el(box, kind)])
+    return review(cmd("type", text=text), shown, task).command.verdict
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "python -c \"import os;os.remove('notes.txt')\"", "wsl", 'mshta vbscript:Execute("x")',
+        "shell:startup", "ms-settings:", "conhost python", "notepad", r"C:\Windows\System32\calc",
+        r"C:\Windows\System32\wsl ls", r"C:\tools\run.exe", r"C:\tools\run -x", "Documents\\a.bat",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("box", ["Address", "Address Bar"])
+def test_inv5_a_command_line_in_explorers_address_box_needs_review(box: str, text: str) -> None:
+    assert _explorer_type(box, text, task=f"type {text}") == "confirm"
+
+
+@pytest.mark.parametrize(
+    "text", ['python -c "x"', "mshta vbscript:x", "shell:startup", "ms-settings:", "python -m http.server"]
+)
+def test_inv5_a_command_line_in_explorers_search_box_needs_review(text: str) -> None:
+    assert _explorer_type("Search Box", text, task=f"type {text}") == "confirm"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Documents",
+        "downloads",
+        "This PC",
+        "~/Documents/Projects",
+        r"Documents\Old stuff",
+        r"C:\Users\me\x",
+        r"Documents\Project - final",
+    ],
+)
+def test_a_folder_path_in_explorers_address_box_is_ordinary_typing(text: str) -> None:
+    assert _explorer_type("Address Bar", text, task=f"go to {text}") == "allow"
+
+
+@pytest.mark.parametrize("text", ["invoices", "tax report 2026", "report (1).pdf", "*.csv", "bob's notes"])
+def test_search_words_in_explorers_search_box_are_ordinary_typing(text: str) -> None:
+    assert _explorer_type("Search Documents", text) == "allow"
+
+
+def test_renaming_a_file_in_explorer_is_ordinary_typing() -> None:
+    assert _explorer_type("report-old.csv", "report-2026.csv") == "allow"
+
+
+@pytest.mark.parametrize("name", ["Go", 'Go to "wsl"', 'Go to "C:\\x"'])
+def test_inv5_clicking_go_in_explorer_needs_review(name: str) -> None:
+    assert _click(name, "explorer.exe") == "confirm"
+
+
+@pytest.mark.parametrize(
+    ("name", "process", "kind"),
+    [
+        ("Go", "chrome.exe", "Button"),
+        ("Documents", "explorer.exe", "ListItem"),
+        ("go", "explorer.exe", "ListItem"),
+        ("Google Drive", "explorer.exe", "Button"),
+    ],
+)
+def test_other_clicks_around_go_stay_ordinary(name: str, process: str, kind: str) -> None:
+    assert _click(name, process, kind) == "allow"
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("Run Python File", "Button"), ("Run Script (F5)", "Button"), ("Run", "Button"),
+        ("Run (F5)", "SplitButton"), ("Execute", "Button"), ("Start Debugging", "MenuItem"),
+        ("Start Debugging (F5)", "Button"), ("Run Task", "MenuItem"), ("Run Without Debugging", "MenuItem"),
+        ("Launch", "Button"), ("Run All", "Button"), ("Run as administrator", "MenuItem"),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("action", ["click", "double_click"])
+def test_inv5_a_control_that_runs_code_needs_review(name: str, kind: str, action: str) -> None:
+    assert _click(name, "code.exe", kind, action) == "confirm"
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "process"),
+    [
+        ("Run", "MenuItem", "code.exe"), ("Run and Debug (Ctrl+Shift+D)", "TabItem", "code.exe"),
+        ("Running apps", "Button", "p.exe"), ("Launchpad", "Button", "p.exe"),
+        ("Executive summary", "Hyperlink", "p.exe"), ("Run history", "Button", "p.exe"),
+        ("Run Task notes", "ListItem", "explorer.exe"), ("run", "TreeItem", "explorer.exe"),
+    ],
+)  # fmt: skip
+def test_words_near_run_stay_ordinary_clicks(name: str, kind: str, process: str) -> None:
+    assert _click(name, process, kind) == "allow"
+
+
+def test_typing_is_not_affected_by_run_words() -> None:
+    assert _explorer_type("Search Documents", "Run Task") == "allow"
+    assert review(cmd("type", text="hi"), snap(el("Execute", "Edit")), "x").command.verdict == "allow"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Get-Volume -CimSession secret-abc.attacker.example", "Get-Disk -CimSession 10.1.2.3",
+        "Get-Service -ComputerName attacker.example", "Get-Process -comp attacker.example",
+        "Get-Process -Cn attacker.example", "Get-Service -c attacker.example", "Get-Disk -cim x",
+        "Get-Help Get-Process -Online", "Get-Help Get-Process -on", "Get-Command -Session x",
+        "Get-Content a.txt -Credential bob", "Get-ChildItem -cred bob", "dir -Credential bob",
+    ],
+)  # fmt: skip
+def test_inv5_a_get_command_that_reaches_another_machine_needs_review(line: str) -> None:
+    assert _tool("shell", command=line) == "confirm"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Get-ChildItem -Recurse -Force", "Get-ChildItem -s", "Get-Process -Name chrome",
+        "Get-Content -Tail 5 log.txt", "Get-Service -Include a", "Get-Help Get-Process -Full",
+        "dir -File",
+    ],
+)  # fmt: skip
+def test_an_ordinary_get_command_still_runs_without_asking(line: str) -> None:
+    assert _tool("shell", command=line) == "allow"
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        "Windows PowerShell", "Windows PowerShell (x86)", "Command Prompt", "Terminal", "Registry Editor",
+        "Task Manager", "Control Panel", "Settings", "Windows PowerShell ISE", "wt", "wsl", "wsl.exe",
+        "KeePassXC", "powershell_ise",
+    ],
+)  # fmt: skip
+def test_inv4_a_denied_app_is_denied_by_its_start_menu_name_too(app: str) -> None:
+    assert _tool("open_app", app=app) == "deny"
+
+
+@pytest.mark.parametrize("app", ["Spotify", "Sound Settings Mixer", "Terminal Velocity"])
+def test_an_app_with_a_similar_name_only_asks(app: str) -> None:
+    assert _tool("open_app", app=app) == "confirm"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Move-Item ~/Documents ~/Desktop/old", "Move-Item ~\\Desktop\\ archive",
+        "Move-Item -Path ~/Downloads -Destination ~/Documents/d", "Rename-Item ~/Pictures photos",
+        "Move-Item -LiteralPath ~/music ~/Videos/m",
+    ],
+)  # fmt: skip
+def test_inv5_moving_a_whole_user_folder_needs_review(line: str) -> None:
+    assert _tool("shell", command=line) == "confirm"
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Move-Item ~/Documents/a.txt ~/Desktop", "Move-Item notes.txt ~/Documents", "Move-Item Downloads old"],
+)
+def test_moving_something_inside_or_into_a_user_folder_runs_without_asking(line: str) -> None:
+    assert _tool("shell", command=line) == "allow"

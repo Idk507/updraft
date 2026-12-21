@@ -14,7 +14,7 @@ FIXTURE_TITLE = "Updraft Fixture"
 DEFAULT_APPS = ("*",)  # any app that is not on the list below (ADR 0012); --allow narrows it again
 
 # Never allowed, whatever the command line says. Updraft itself; password managers; Windows' own admin tools;
-# terminals, because typing into one would bypass the review of terminal commands.
+# terminals, shells and interpreters, because typing into one would bypass the review of terminal commands.
 NEVER = frozenset(
     {
         "updraft.exe", "updraftworker.exe", "claude.exe",
@@ -22,6 +22,11 @@ NEVER = frozenset(
         "systemsettings.exe", "sechealthui.exe", "control.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
         "applicationframehost.exe",  # a UWP frame is named by the app inside it; this name never gets through
         "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "mintty.exe",
+        "powershell_ise.exe", "python.exe", "pythonw.exe", "wsl.exe", "bash.exe", "ubuntu.exe",
+        "openconsole.exe", "git-bash.exe", "alacritty.exe", "wezterm-gui.exe", "conemu.exe", "conemu64.exe",
+        "node.exe", "mshta.exe", "rundll32.exe", "wscript.exe", "cscript.exe", "regedt32.exe",
+        "msconfig.exe", "perfmon.exe", "systempropertiesadvanced.exe", "credentialuibroker.exe",
+        "enpass.exe", "nordpass.exe", "keeper.exe",
     }
 )  # fmt: skip
 
@@ -49,14 +54,16 @@ def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collecti
 
 def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     process = window.process.lower()
-    if not process or process in NEVER:
+    if not process:
         return False
     entries = {a.lower() for a in apps}
-    if "*" in entries:
-        return True
-    if FIXTURE in entries and process in {"python.exe", "pythonw.exe"} and window.title == FIXTURE_TITLE:
-        return True
-    return process in entries
+    # The fixture app runs as python.exe, which is otherwise on the list above, so it is looked at first.
+    if process in {"python.exe", "pythonw.exe"} and window.title == FIXTURE_TITLE:
+        if entries & {FIXTURE, "*"}:
+            return True
+    if process in NEVER:
+        return False
+    return "*" in entries or process in entries
 
 
 @functools.cache

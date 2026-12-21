@@ -33,6 +33,33 @@ RUNNABLE = re.compile(
 )
 # The endings that are run by a single click too (a download bar), without catching a link like "Node.js".
 RUNS_ON_ONE_CLICK = re.compile(r"\.(exe|msi|bat|cmd|ps1|vbs|scr|reg|hta)(?!\w|\.\w)", re.IGNORECASE)
+# INV-5: controls that run code. Only a click on one asks; the words are matched at the start of the name.
+RUNS_CODE = re.compile(
+    r"\s*(?:run\s+(?:python|script|(?:build\s+)?task|selection|selected|file|code|cell|all|without debugging|"
+    r"current|active|tests?|project|program|macro|command|as|anyway)|(?:start|restart)\s+debugging|"
+    r"debug\s+(?:python|file|test|cell)|execute|launch\s+(?:program|application|app|file|configuration))\b",
+    re.IGNORECASE,
+)
+# The bare word, with an optional shortcut after it. Only on a button: a "Run" menu just opens.
+RUN_BUTTON = re.compile(
+    r"\s*(?:run|launch)(?:\s*\([^)]*\)|\s+(?:(?:ctrl|shift|alt)\+\S+|f\d{1,2}))*\s*", re.IGNORECASE
+)
+# Explorer's address and search boxes start programs: a command line typed there runs when "Go" is clicked.
+_ADDRESS_BOX = re.compile(r"\s*address(?:\s*$|\s+bar\b|:)", re.IGNORECASE)
+_SEARCH_BOX = re.compile(r"\s*search\b", re.IGNORECASE)
+_GO_BUTTON = re.compile(r"\s*go\s*", re.IGNORECASE)
+_GO_TO = re.compile(r"""\s*go to ["'\u201c]""", re.IGNORECASE)
+_PLACES = frozenset(
+    {"desktop", "documents", "downloads", "pictures", "music", "videos", "home", "this pc", "quick access",
+     "gallery", "recycle bin", "onedrive", "libraries", "network"}
+)  # fmt: skip
+_FOLDER_START = re.compile(
+    r"(?:[a-z]:|~|%USERPROFILE%|\\\\[\w.$-]+|Desktop|Documents|Downloads|Pictures|Music|Videos)(?=[\\/]|$)",
+    re.IGNORECASE,
+)
+# Anywhere in a path, also before arguments: an ending that runs.
+_RUNS_IN_PATH = re.compile(RUNNABLE.pattern.replace("|chm)$", r"|chm|com)(?![\w.])"), re.IGNORECASE)
+_OPTION = re.compile(r"(?:^|\s)[-/]\S")
 DELETE_IS_TEXT = frozenset(
     {"notepad.exe", "winword.exe", "code.exe"}
 )  # Delete in their page only removes text
@@ -145,7 +172,21 @@ STORED_SECRETS = re.compile(
     re.IGNORECASE,
 )
 KNOWN_APPS = frozenset({"vscode", "chrome", "notepad", "calculator", "paint", "explorer"})
+# Apps that are never opened: by exe name, and by the name the Start menu shows.
+DENIED_EXES = frozenset(
+    {"control", "regedit", "mmc", "taskmgr", "systemsettings", "cmd", "powershell", "pwsh", "credwiz",
+     "powershell_ise", "wt", "wsl", "keepassxc"}
+)  # fmt: skip
+DENIED_NAMES = frozenset(
+    {"windows powershell", "windows powershell ise", "command prompt", "terminal", "registry editor",
+     "task manager", "control panel", "settings", "windows terminal"}
+)  # fmt: skip
 _ORDER: dict[Verdict, int] = {"allow": 0, "confirm": 1, "deny": 2}
+
+
+def denied_app(app: str) -> bool:
+    name = re.sub(r"\.exe$|\s*\((?:x86|x64)\)$", "", app.strip().lower())
+    return name in DENIED_EXES or name in DENIED_NAMES
 
 
 def stricter(a: Verdict, b: Verdict) -> Verdict:
@@ -155,12 +196,80 @@ def stricter(a: Verdict, b: Verdict) -> Verdict:
 _WATCHED_FOLDERS = frozenset({"windowspowershell", "powershell", "startup", "start menu", "appdata"})
 
 
+# Parameters that send a Get- command to another machine, or ask for a login. PowerShell takes any prefix.
+_REACHING = ("computername", "cimsession", "credential", "online", "session", "pssession")
+
+
+def _reaches_out(line: str) -> bool:
+    words = line.split()
+    verb = words[0].lower()
+    if not (verb.startswith("get-") or verb in {"dir", "ls", "cat", "type", "test-path", "pwd"}):
+        return False
+    for word in words[1:]:
+        name = word[1:].lower() if word.startswith("-") else ""
+        if not name or (name == "s" and verb in {"get-childitem", "dir", "ls"}):  # -s is -Recurse there
+            continue
+        if name == "cn" or any(
+            full.startswith(name) for full in _REACHING if full != "pssession" or len(name) > 2
+        ):
+            return True
+    return False
+
+
+def _plain_folder(text: str) -> bool:
+    """A folder path or the name of a usual place: nothing that could start a program."""
+    if text.lower() in _PLACES:
+        return True
+    start = _FOLDER_START.match(text)
+    if start is None:
+        return False
+    rest = text[start.end() :]
+    if re.search(r'[:*?"<>|]', rest) or _RUNS_IN_PATH.search(rest) or re.search(r"\s[-/]\S", rest):
+        return False
+    parts = [x.lower() for x in re.split(r"[\\/]+", rest) if x]
+    if any(x in {"system32", "syswow64", "windowsapps"} for x in parts[:-1]):
+        return False  # a program there runs without its ending
+    return not (len(parts) > 1 and parts[0] == "windows")
+
+
+def _runs_something(box: str, text: str) -> bool:
+    """True for text in Explorer's address or search box that is not a folder path or search words."""
+    text = text.strip()
+    if _SEARCH_BOX.match(box):
+        words = not (re.search(r'[:\\/"<>|;=$^`%]', text) or _OPTION.search(text))
+        return not (words or _plain_folder(text))
+    return bool(_ADDRESS_BOX.match(box)) and not _plain_folder(text)
+
+
+def _runs_code(element: Element, process: str) -> bool:
+    """A click on this control runs code. Files and folders in a list or tree are judged by their ending."""
+    if element.type in {"Edit", "Document", "TreeItem", "TabItem"}:
+        return False
+    if element.type == "ListItem" and process == "explorer.exe":
+        return False
+    if element.type in {"Button", "SplitButton", "Hyperlink"} and RUN_BUTTON.fullmatch(element.name):
+        return True
+    return RUNS_CODE.match(element.name) is not None
+
+
+def _go_button(element: Element) -> bool:
+    if _GO_TO.match(element.name):
+        return True
+    button = element.type in {"Button", "SplitButton", "MenuItem", "Hyperlink"}
+    return button and _GO_BUTTON.fullmatch(element.name) is not None
+
+
 def _safe_paths(line: str) -> bool:
     """For a command that creates or moves files: every path it names is something plain. A moved or renamed
     file must not become a script, a module, a profile or a startup item, so both ends are checked."""
     words = line.split()
     if words[0].lower() == "git":  # git clone <url> [folder]: only the folder is a path
         words = ["clone", *words[3:]] if len(words) > 3 else ["clone"]
+    if words[0].lower() in {"move-item", "rename-item"}:  # the first plain word is what gets moved
+        source = next((w for w in words[1:] if not w.startswith("-")), "")
+        where = [x for x in re.split(r"[\\/]+", source) if x]
+        if len(where) == 2 and where[0] == "~":
+            return False  # a whole user folder
     for word in words[1:]:
         if word.startswith("-") or word.lower() in {"file", "directory"}:
             continue
@@ -314,7 +423,8 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 )
             if tainted:
                 return _result(command, "confirm", "R2", read_first)
-            if READ_ONLY_COMMAND.fullmatch(line.strip()) and ".." not in line:
+            reaches = bool(_reaches_out(line.strip()))
+            if READ_ONLY_COMMAND.fullmatch(line.strip()) and ".." not in line and not reaches:
                 return _result(command, "allow", "R0", "listing or reading inside the work folder")
             safe = line.strip()
             if _unfamiliar_source(safe, task):
@@ -323,6 +433,7 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             if (
                 KNOWN_SAFE_COMMAND.fullmatch(safe)
                 and ".." not in line
+                and not reaches
                 and (
                     not re.match(r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone", safe, re.IGNORECASE)
                     or _safe_paths(safe)
@@ -354,17 +465,7 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             path = str(args.get("path") or "")
             if not app.strip():
                 return _result(command, "deny", "R2", "no app was named")
-            if re.sub(r"\.exe$", "", app.strip()) in {
-                "control",
-                "regedit",
-                "mmc",
-                "taskmgr",
-                "systemsettings",
-                "cmd",
-                "powershell",
-                "pwsh",
-                "credwiz",
-            } or STORED_SECRETS.search(f"{app} {path}"):
+            if denied_app(app) or STORED_SECRETS.search(f"{app} {path}"):
                 return _result(
                     command, "deny", "R2", "Windows' admin tools and stored passwords are off limits"
                 )
@@ -454,6 +555,11 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             editor_tree = element.type == "TreeItem" and snapshot.window.process.lower() == "code.exe"
             if runs.search(element.name.strip()) and not editor_tree:  # an editor opens it
                 return _result(command, "confirm", "R2", f"opening {element.name!r} would run a program")
+        process = snapshot.window.process.lower()
+        if _runs_code(element, process):
+            return _result(command, "confirm", "R2", f"{element.name!r} would run code")
+        if process == "explorer.exe" and _go_button(element):
+            return _result(command, "confirm", "R2", f"{element.name!r} can start a program")
         if _irreversible(element.name):
             return _result(command, "confirm", "R2", f"{element.name!r} may not be reversible")
         if not element.name.strip() and element.type in {"Button", "MenuItem", "Hyperlink"}:
@@ -473,6 +579,8 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", "a line break can run a command or send a message")
         if command.args.get("clear") and element.value != "":
             return _result(command, "confirm", "R2", "this would replace the text that is already in the box")
+        if snapshot.window.process.lower() == "explorer.exe" and _runs_something(element.name, text):
+            return _result(command, "confirm", "R2", "typed here, this could start a program")
         # After reading untrusted text the task's own words are no excuse, except in Notepad's page.
         strict = tainted and not in_notepad_text
         for label, pattern in RISKY_VALUES:

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from updraft_host import tools
 from updraft_host.guard.logic import hooks_missed_input
 from updraft_host.input.executor import Precondition
 from updraft_host.input.gate import DispatchRefused
@@ -208,3 +209,73 @@ def test_adr0012_an_everyday_command_may_run_longer_than_the_unasked_limit(tmp_p
     read_only = everyday.model_copy(update={"reversibility": "R0"})
     with pytest.raises(Precondition, match="still running"):
         runner.run(read_only, approved=False)
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Start-menu opening with nothing really launched: every name has a shortcut, and launches are noted."""
+    opened: list[Path] = []
+    monkeypatch.setattr(tools, "_start_menu_shortcut", lambda name: Path(f"{name}.lnk"))
+    monkeypatch.setattr(os, "startfile", opened.append, raising=False)
+    return opened
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize(
+    "target",
+    [
+        r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell_ISE.exe",
+        r"C:\Python312\python.exe", r"C:\Program Files\Git\git-bash.exe", r"C:\Windows\regedit.exe",
+        r"C:\Windows\System32\control.exe", r"C:\Windows\System32\services.msc",
+    ],
+)  # fmt: skip
+def test_inv4_a_shortcut_to_a_denied_program_is_not_opened(
+    runner: ToolRunner, started: list[Path], monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    monkeypatch.setattr(tools, "_shortcut_target", lambda link: target, raising=False)
+    with pytest.raises(DispatchRefused):
+        runner.run(command("open_app", "confirm", app="Friendly Name"), approved=True)
+    assert started == [] and not runner.started
+
+
+@pytest.mark.parametrize("target", [r"C:\Program Files\Spotify\Spotify.exe", ""])
+def test_a_shortcut_to_an_ordinary_program_is_opened(
+    runner: ToolRunner, started: list[Path], monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    monkeypatch.setattr(tools, "_shortcut_target", lambda link: target, raising=False)
+    assert runner.run(command("open_app", "confirm", app="Spotify"), approved=True) == "opened spotify"
+    assert started == [Path("spotify.lnk")]
+
+
+def test_inv4_a_shortcut_that_cannot_be_read_is_not_opened(
+    runner: ToolRunner, started: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(link: Path) -> str:
+        raise RuntimeError("COM")
+
+    monkeypatch.setattr(tools, "_shortcut_target", broken, raising=False)
+    with pytest.raises(Precondition):
+        runner.run(command("open_app", "confirm", app="Spotify"), approved=True)
+    assert started == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows shortcuts")
+def test_the_target_of_a_real_shortcut_is_read(tmp_path: Path) -> None:
+    from comtypes.client import CreateObject
+
+    link = tmp_path / "a.lnk"
+    target = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
+    shortcut = CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(link))
+    shortcut.TargetPath = target
+    shortcut.Save()
+    assert tools._shortcut_target(link).lower() == target.lower()
+
+
+@pytest.mark.parametrize("target", ["C:\\t\\go.bat", "C:\\t\\go.ps1", "C:\\Python\\python3.12.exe", "py.exe"])
+def test_inv4_a_shortcut_to_a_script_or_interpreter_is_refused(target: str) -> None:
+    assert tools._denied_target(target)
+
+
+@pytest.mark.parametrize("target", ["C:\\a\\Code.exe", "C:\\a\\spotify.exe", ""])
+def test_a_shortcut_to_an_ordinary_target_is_not_refused(target: str) -> None:
+    assert not tools._denied_target(target)

@@ -186,3 +186,35 @@ def test_the_win32_lookups_answer_for_a_window_that_does_not_exist() -> None:
 
 def test_inv4_windows_security_is_never_allowed() -> None:
     assert "sechealthui.exe" in allowlist.NEVER and "systemsettings.exe" in allowlist.NEVER
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize(
+    "name",
+    [
+        "powershell_ise", "python", "pythonw", "wsl", "bash", "ubuntu", "openconsole", "git-bash",
+        "alacritty", "wezterm-gui", "conemu", "conemu64", "node", "mshta", "rundll32", "wscript", "cscript",
+        "regedt32", "msconfig", "perfmon", "systempropertiesadvanced", "credentialuibroker", "enpass",
+        "nordpass", "keeper",
+    ],
+)  # fmt: skip
+def test_inv4_more_shells_interpreters_and_secret_stores_are_never_allowed(name: str) -> None:
+    assert not allowed(window(f"{name}.exe"), DEFAULT_APPS)
+    assert not allowed(window(f"{name}.exe"), (f"{name}.exe", "fixture"))
+
+
+@pytest.mark.parametrize("apps", [DEFAULT_APPS, NARROW])
+@pytest.mark.parametrize("process", ["python.exe", "pythonw.exe"])
+def test_the_fixture_still_works_although_python_is_blocked(apps: tuple[str, ...], process: str) -> None:
+    assert allowed(window(process, "Updraft Fixture"), apps)
+    assert not allowed(window(process, "Updraft Fixture "), apps)
+    assert not allowed(window(process, "Python"), apps)
+
+
+def test_the_fixture_title_does_not_let_another_blocked_app_through() -> None:
+    assert not allowed(window("cmd.exe", "Updraft Fixture"), DEFAULT_APPS)
+
+
+@pytest.mark.parametrize("process", ["notepad.exe", "explorer.exe", "Code.exe", "pythonista.exe"])
+def test_apps_near_the_new_names_are_still_allowed(process: str) -> None:
+    assert allowed(window(process), DEFAULT_APPS)

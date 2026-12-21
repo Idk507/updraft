@@ -18,12 +18,13 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO
 
 from updraft_protocol import Command
-from updraft_protocol.rules import HIDING_CHARACTERS, KNOWN_APPS
+from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE
 
+from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.tools import browser, system
@@ -122,6 +123,31 @@ def _start_menu_shortcut(name: str) -> Path | None:
             if link.stem.lower() == name:
                 return link
     return None
+
+
+def _shortcut_target(link: Path) -> str:
+    """The program a Start menu shortcut starts, or "" if it names none (a Store app or installer entry).
+    WScript.Shell is a COM object, and each thread that uses COM has to initialise it first."""
+    import comtypes  # Windows-only, imported lazily so tests run anywhere
+    from comtypes.client import CreateObject
+
+    comtypes.CoInitialize()  # type: ignore[no-untyped-call]
+    try:
+        return str(CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(link)).TargetPath)
+    finally:
+        comtypes.CoUninitialize()  # type: ignore[no-untyped-call]
+
+
+def _denied_target(target: str) -> bool:
+    program = PureWindowsPath(target)
+    ending = program.suffix.lower()
+    if ending in {".msc", ".cpl"}:  # Windows' admin consoles and Control Panel pages
+        return True
+    if ending not in {"", ".exe"} and RUNNABLE.search(program.name):  # a script behind a friendly name
+        return True
+    if re.fullmatch(r"(py|pyw|python[\d.]*w?|git-cmd)\.exe", program.name.lower()):
+        return True
+    return program.name.lower() in NEVER or (ending == ".exe" and program.stem.lower() in DENIED_EXES)
 
 
 @dataclass
@@ -271,6 +297,13 @@ class ToolRunner:
         link = _start_menu_shortcut(app)
         if link is None:
             raise Precondition(f"I could not find an app called {app!r} in the Start menu")
+        try:
+            program = _shortcut_target(link)
+        except Exception as exc:  # COM errors are not OSError; unchecked means not opened
+            raise Precondition(f"I could not check what the shortcut {link.stem!r} starts") from exc
+        if _denied_target(program):
+            self.started = False  # nothing ran, so this step is not "unknown" afterwards
+            raise DispatchRefused("denied", f"{link.stem!r} starts a program I never open")
         os.startfile(link)  # noqa: S606 - the user confirmed this app by name
         return f"opened {link.stem}"
 

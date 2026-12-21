@@ -24,7 +24,7 @@ API keys; screen contents (including personal data); the user's control of their
 | T5 | Key theft | Keys in logs or repo | INV-9; Credential Manager; hooks block secret reads; prompt secret guard | Log scanner test |
 | T6 | Local process hijacks engine | Another process connects to the WebSocket | Random port, per-launch token, localhost bind, origin check | Protocol auth tests |
 | T7 | Script router misuse | Generated PowerShell deletes files | Allowlist of read-only and everyday commands; everything else asks. Commands run in full PowerShell, not a constrained runspace | Router safety tests |
-| T8 | Privilege boundary confusion | Agent tries to drive admin window or UAC | INV-8; UIPI respected; never secure desktop. A Store app is judged by the app inside its frame, so the never-act list covers Settings and Windows Security; a frame whose app cannot be told is refused | `test_allowlist.py`, fixture with elevated window |
+| T8 | Privilege boundary confusion | Agent tries to drive admin window or UAC | INV-8; UIPI respected; never secure desktop. A Store app is judged by the app inside its frame, so the never-act list covers Settings and Windows Security; a frame whose app cannot be told is refused. Shells, interpreters and password stores are on the list too. Not covered: Control Panel inside Explorer, versioned interpreter names ([scope controls](../proposals/scope-controls.md)) | `test_allowlist.py`, `test_tools.py`, fixture with elevated window |
 | T9 | Supply chain | Malicious package or model file | Pinned deps, hashes, signed installer, no auto-download of models without hash | CI checks |
 | T10 | Overlay spoofing or self-capture | Agent reads its own annotations as UI | INV-11 capture exclusion | Overlay capture test |
 

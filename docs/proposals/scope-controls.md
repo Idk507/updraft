@@ -58,6 +58,22 @@ Known holes after S1: a harmful button labelled "Continue" or "Next" is still cl
 configured git remote or `.lfsconfig` can point anywhere; data in a subdomain typed without `http` is not
 recognised.
 
+Tightened 2026-12-22 after a review: typed command lines and "Go" in Explorer ask; so do clicks on controls that
+run code, `Get-` commands aimed at another machine or login, and moving a whole user folder. More shells,
+interpreters and password stores are never acted in, and denied apps are refused by Start-menu name and shortcut
+target too.
+
+Known holes after that:
+
+- Control Panel is a window of `explorer.exe` and is not told apart from a folder without opening it.
+- In Explorer a full path to a program without its ending, outside the Windows folder, looks like a folder. A box
+  not named "Address" or "Search", and clicking an address suggestion, are not checked.
+- Run controls are found by English names; a play icon labelled otherwise is clicked.
+- Versioned names (`python3.13.exe`, `ubuntu2204.exe`) and other terminals are not on the never-act list, and any
+  window titled "Updraft Fixture" from Python passes.
+- A Start-menu entry that names no target (a Store app) or points at a script is opened after its card.
+- `.py` files are still written without a card: ordinary coding tasks create them.
+
 What S3 binds: a command on a control runs only from the latest snapshot, once, and only if the window (handle and
 process, no other window of that app in front, not newly disabled by a dialog) and the control (type, name,
 automation id, place inside the window within 8 px) are unchanged. A key press needs the same focused control.
