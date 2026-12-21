@@ -24,7 +24,7 @@ import updraft_protocol as p
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
-from updraft import planner
+from updraft import instant, planner
 from updraft.providers.nim import NimClient, ProviderError, load_lane
 from updraft.safety import gate
 from updraft.speech import SpeechError, Transcriber
@@ -64,6 +64,9 @@ class Session:
         self._steps = 0
         self._pending: dict[str, str] = {}  # cid -> description, sent to the host and not yet answered
         self._job: asyncio.Task[None] | None = None
+        self._instant: instant.Instant | None = None  # a phrase waiting for its first look at the screen
+        self._quick: tuple[str, str] | None = None  # (cid, "done" text) of an instant command not yet ok
+        self._reply = ""  # what to finish with at the next look, without asking the model
 
     async def handle(self, body: p.messages.Body) -> None:
         match body:
@@ -78,6 +81,7 @@ class Session:
                 if not resume:
                     self.task, self.history, self.tainted = text, [], False
                     self.voice = source == "voice"
+                    self._instant = instant.match(text)
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
             case p.UiaSnapshot():
@@ -85,6 +89,10 @@ class Session:
                     self._job = asyncio.create_task(self._plan(body, self._generation))
             case p.ActionResult(ref=ref, status=status, error=error, output=output):
                 what = self._pending.pop(ref, None)
+                if what is not None and self._quick is not None and ref == self._quick[0]:
+                    # Not ok: nothing is set, so the next look goes to the model, which reads why.
+                    self._reply = self._quick[1] if status == "ok" else ""
+                    self._quick = None
                 if ref in self._reading and (output or status == "precondition_failed"):
                     self.tainted = True
                 if what is not None:
@@ -121,6 +129,7 @@ class Session:
         self._generation += 1
         self._active = False
         self._pending = {}
+        self._instant, self._quick, self._reply = None, None, ""
         if self._job is not None and not self._job.done():
             self._job.cancel()
         self._job = None
@@ -132,17 +141,25 @@ class Session:
 
     async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         task = self.task or ""
+        if self._reply:
+            await self._finish(self._reply)
+            return
+        quick, self._instant = self._instant, None  # the first look only
         for _ in range(MAX_DENIALS):
             if self._steps >= MAX_STEPS:
                 await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.")
                 return
             self._steps += 1
-            try:
-                step = await planner.next_step(self._model, task, self.history, snapshot, f"c{self._steps}")
-            except (ProviderError, planner.PlanError) as exc:
-                if generation == self._generation:
-                    await self._finish(f"I could not plan the next step: {exc}")
-                return
+            cid = f"c{self._steps}"
+            step = quick.step(snapshot, cid, spoken=self.voice) if quick else None
+            done, quick = quick.done if quick and step else "", None  # a refusal goes to the model
+            if step is None:
+                try:
+                    step = await planner.next_step(self._model, task, self.history, snapshot, cid)
+                except (ProviderError, planner.PlanError) as exc:
+                    if generation == self._generation:
+                        await self._finish(f"I could not plan the next step: {exc}")
+                    return
             if generation != self._generation:
                 return  # the user interrupted or started something else while the model was thinking
             # Rules let a few things through when the user typed them themselves. A transcript is not typing.
@@ -164,6 +181,7 @@ class Session:
             if say == command.kind:  # the model left out its description: use the real command instead
                 say = " ".join(gate.describe(command, snapshot).split())[:200]
             self._pending[command.cid] = _recall(say, command)
+            self._quick = (command.cid, done) if done else None
             await self._send(p.Say(text=say))
             await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
             if command.verdict == "confirm":

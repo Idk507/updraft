@@ -22,6 +22,10 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-22: R5, first half: instant commands (`engine/updraft/instant.py`: "open/launch <known app>",
+  "scroll up/down" on the largest Document) skip the model, not the gate. Not yet tried live. Left for the owner:
+  up to 6 commands per turn (batching beyond R0 conflicts with INV-6) and "next tab" (ctrl+tab needs a gate
+  change).
 - 2026-12-21: S2 receipts, a write limit for commands and the Notepad fix built and reviewed; a model that times out
   is now tried last for 5 minutes. Evals 28/35 on the backup model (the main one took 40-80 s a call): three failures
   are cards after a plain `Get-ChildItem`, because any command output marks the task as read-outside-text. Open for
