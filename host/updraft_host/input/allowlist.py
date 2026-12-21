@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import re
 from collections.abc import Collection
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -52,6 +53,10 @@ def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collecti
     return window.process.lower() == want if want else window.hwnd != before
 
 
+# the same interpreters and Linux shells under their versioned names
+_VERSIONED = re.compile(r"(pythonw?\d[\d.]*w?|ubuntu\d+|py|pyw)\.exe")
+
+
 def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     process = window.process.lower()
     if not process:
@@ -61,7 +66,7 @@ def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     if process in {"python.exe", "pythonw.exe"} and window.title == FIXTURE_TITLE:
         if entries & {FIXTURE, "*"}:
             return True
-    if process in NEVER:
+    if process in NEVER or _VERSIONED.fullmatch(process):
         return False
     return "*" in entries or process in entries
 

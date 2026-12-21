@@ -218,3 +218,9 @@ def test_the_fixture_title_does_not_let_another_blocked_app_through() -> None:
 @pytest.mark.parametrize("process", ["notepad.exe", "explorer.exe", "Code.exe", "pythonista.exe"])
 def test_apps_near_the_new_names_are_still_allowed(process: str) -> None:
     assert allowed(window(process), DEFAULT_APPS)
+
+
+@pytest.mark.parametrize("process", ["python3.13.exe", "pythonw3.12.exe", "ubuntu2204.exe", "py.exe"])
+def test_inv4_versioned_interpreters_are_never_allowed(process: str) -> None:
+    window = TargetWindow(hwnd=1, pid=2, title="Prompt", process=process)
+    assert not allowed(window, {"*", process})

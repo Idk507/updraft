@@ -69,8 +69,8 @@ Known holes after that:
 - In Explorer a full path to a program without its ending, outside the Windows folder, looks like a folder. A box
   not named "Address" or "Search", and clicking an address suggestion, are not checked.
 - Run controls are found by English names; a play icon labelled otherwise is clicked.
-- Versioned names (`python3.13.exe`, `ubuntu2204.exe`) and other terminals are not on the never-act list, and any
-  window titled "Updraft Fixture" from Python passes.
+- A terminal not named on the never-act list still passes, and so does any window titled "Updraft Fixture" from
+  Python.
 - A Start-menu entry that names no target (a Store app) or points at a script is opened after its card.
 - `.py` files are still written without a card: ordinary coding tasks create them.
 
