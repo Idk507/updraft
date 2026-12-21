@@ -18,6 +18,7 @@ from updraft_host.audit import AuditLog
 from updraft_host.input.allowlist import TargetWindow
 from updraft_host.input.approval import Approval
 from updraft_host.input.gate import DispatchRefused
+from updraft_host.journal import Unsure
 from updraft_host.receipts import Receipts
 from updraft_host.uia.live import LiveUia
 
@@ -103,6 +104,7 @@ class Host:
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.spent, self.spent_cid, self.card = "", "", None
+        self.unsure = Unsure()
         self.target: TargetWindow | None = desktop.front
         self.snapshot = NO_APP
         self.sent: list[Any] = []

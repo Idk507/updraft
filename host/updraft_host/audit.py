@@ -24,7 +24,9 @@ class AuditLog:
         with self._lock, self.path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def command(self, command: Command, element: Element | None, status: str, detail: str = "") -> None:
+    def command(
+        self, command: Command, element: Element | None, status: str, detail: str = "", **extra: Any
+    ) -> None:
         args = dict(command.args)
         for private in ("text", "content"):
             if private in args:
@@ -40,4 +42,5 @@ class AuditLog:
             target=None if element is None else {"type": element.type, "name": element.name},
             status=status,
             detail=detail,
+            **extra,
         )

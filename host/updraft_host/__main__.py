@@ -33,19 +33,20 @@ from updraft_protocol import rules
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
-from updraft_host import keys, launch, preferences
+from updraft_host import journal, keys, launch, preferences
 from updraft_host.audio import Microphone, Recorder, WavFile
 from updraft_host.audit import AuditLog
 from updraft_host.guard.client import GuardClient, GuardError
 from updraft_host.hotkey import Hotkey
 from updraft_host.input import allowlist, glide
 from updraft_host.input.approval import Approval
-from updraft_host.input.executor import Executor, Precondition
+from updraft_host.input.executor import Executor, Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.input.idle import idle_ms
 from updraft_host.instance import SingleInstance
 from updraft_host.overlay import winapi
 from updraft_host.receipts import Outcome, Receipts, outcome_of
+from updraft_host.receipts import describe as describe_step
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner
@@ -139,6 +140,9 @@ class Controller(QObject):
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
         self.receipts = Receipts()  # what really happened to each command of this task
+        self.unsure = journal.Unsure.load(audit.path.parent)  # sent, perhaps not done (S4)
+        for name in self.unsure.unread:  # their unfinished steps are forgotten: say so
+            audit.write("journal.unreadable", "agent", file=name)
         self.snapshot: p.UiaSnapshot = NO_APP
         self.spent = ""  # the snapshot a command has already been taken from: one look, one command
         self.spent_cid = ""
@@ -380,6 +384,7 @@ class Controller(QObject):
             self.target, snapshot = None, NO_APP
         if not snapshot.id:  # no app: still its own look, so each command says which one it was planned from
             snapshot = snapshot.model_copy(update={"id": uuid.uuid4().hex})
+        snapshot = snapshot.model_copy(update={"unsure": self.unsure.lines()})  # the planner looks first
         self.snapshot = snapshot
         self.link.send(snapshot)
 
@@ -414,6 +419,10 @@ class Controller(QObject):
             extra = self.tools().needs_review(command)
             if extra:
                 verdict, reason = "confirm", extra
+        if verdict != "deny" and not journal.safe_to_repeat(command):
+            if self.unsure.has(journal.fingerprint(command, self.snapshot)):
+                reason = journal.REASON if verdict == "allow" else f"{journal.REASON}; {reason}"
+                verdict = "confirm"
         return review.command.model_copy(update={"verdict": verdict}), reason
 
     def stale(self, proposed: p.Command) -> bool:
@@ -452,7 +461,8 @@ class Controller(QObject):
         self.spent, self.spent_cid = proposed.observation, proposed.cid
         summary = rules.describe(command, self.snapshot)
         why = ""  # kept apart from the summary, so nothing in a command can pass itself off as the reason
-        if command.verdict == "confirm" and command.kind in TOOL_KINDS:
+        repeat = reason.startswith(journal.REASON)  # said on the card of any command, clicks included
+        if command.verdict == "confirm" and (command.kind in TOOL_KINDS or repeat):
             why = f"Why I am asking: {reason}."
             path = str(command.args.get("path") or "")
             if path:
@@ -531,21 +541,40 @@ class Controller(QObject):
             front = allowlist.foreground_window()
             self.before_open = front.hwnd if front else 0
         gate = self.shell.dispatch_gate()
-        audit = self.audit
+        audit, unsure = self.audit, self.unsure
+        mark = journal.fingerprint(command, self.snapshot)
+        what = describe_step(command, self.snapshot)
+        repeatable = journal.safe_to_repeat(command)
+        dispatch_id = uuid.uuid4().hex
 
         def job(uia: LiveUia) -> None:
             element = None
             status, detail, output = "ok", "", ""
+            sent = False
             try:
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
                 approved = approval is not None and approval.take(command)
                 if approval is not None and not approved:
                     raise DispatchRefused("approval_spent", "that approval was already used (INV-5)")
+
                 # Written before anything runs: a command with no result after this may have had its effect.
-                record = functools.partial(
-                    audit.write, "dispatch", "agent", cid=command.cid, kind=command.kind
-                )
+                # A failed write raises here, so nothing runs without its record.
+                def record() -> None:
+                    nonlocal sent
+                    # Only a step that must not be blindly repeated has to be found again after a restart.
+                    again = {} if repeatable else {"fingerprint": mark, "description": what}
+                    audit.write(
+                        "dispatch",
+                        "agent",
+                        cid=command.cid,
+                        kind=command.kind,
+                        dispatch_id=dispatch_id,
+                        **again,
+                    )
+                    sent = True
+                    unsure.sent((run, command.cid), mark, what, repeatable=repeatable)
+
                 if command.kind in TOOL_KINDS:
                     report = functools.partial(self.progressed.emit, run)
                     runner = self.tools(gate.check_running, report)
@@ -565,23 +594,35 @@ class Controller(QObject):
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
                     ).run(command, element, approved=approved)
+            except Unfinished as exc:  # it started and was cut off: not the same as having failed
+                status, detail = "precondition_failed", f"{journal.UNFINISHED}{exc}"
             except (Precondition, ScreenChanged) as exc:
                 status, detail = "precondition_failed", str(exc)
             except DispatchRefused as exc:
                 status, detail = "blocked", f"{exc.code}: {exc}"
             except Exception as exc:
                 status, detail = "error", f"{type(exc).__name__}: {exc}"
-            audit.command(command, element, status, detail)
+            record_of: dict[str, object] = {}
+            if sent:
+                lost = journal.unknown(status, detail, heard=run == self.run_id and self.running)
+                record_of = {"dispatch_id": dispatch_id, "unknown": lost}
+            audit.command(command, element, status, detail, **record_of)
             self.executed.emit(run, command, status, detail, output)
 
         self.receipts.dispatched(command.cid)
         self.worker.submit(job)
 
     def on_executed(self, run: int, command: Any, status: str, detail: str, output: str) -> None:
-        if run != self.run_id or not self.running:
+        heard = run == self.run_id and self.running
+        # Before a late result is dropped: it can still show that a stopped command never happened.
+        lost = self.unsure.ended((run, command.cid), status, detail, heard=heard)
+        if not heard:
             return
         self.pending.pop(command.cid, None)
-        self.receipts.settle(command.cid, outcome_of(status, detail))
+        outcome = outcome_of(status, detail)
+        if lost and outcome is Outcome.FAILED:
+            outcome = Outcome.UNFINISHED
+        self.receipts.settle(command.cid, outcome)
         if command.kind not in TOOL_KINDS:
             self.guard.disarm()
         if rules.taints(command.kind, command.args) and status in ("ok", "precondition_failed"):
@@ -677,6 +718,7 @@ class Controller(QObject):
         self.pending, self.card = {}, None
         winapi.set_pause_event()
         self.guard.disarm()
+        self.unsure.stop()  # what was sent and has no result yet may or may not have happened
         self.link.send(p.UserInterrupt(kind=kind, state="paused"))  # type: ignore[arg-type]
         self.shell.pause()
         self.shell.cursor.set_state(CursorState.PAUSED)

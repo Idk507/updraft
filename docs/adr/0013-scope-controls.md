@@ -28,6 +28,10 @@ replay) follow. S5 (isolation) needs its own ADR.
   control changed since it was looked at, tells the planner why and looks again. No new cards; an approval is used
   once. The holes left are listed in the proposal.
 
+- S4: protocol v1 gains `uia.snapshot.unsure`, and the `dispatch` audit record gains an id and, for a step
+  that is not safe to repeat, a fingerprint and description. Repeating a step whose outcome is unknown asks.
+  Ordinary repeats do not. The holes left are listed in the proposal.
+
 ## Safety and latency
 
 Tightens INV-5, INV-7 and INV-9; loosens nothing. No added model calls, so no added latency. It does not stop

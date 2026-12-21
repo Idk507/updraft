@@ -42,6 +42,7 @@ class Outcome(enum.Enum):
     DECLINED = "declined by you"
     UNANSWERED = "not run (no answer)"
     INTERRUPTED = "interrupted (unknown)"
+    UNFINISHED = "did not finish (unknown)"
     NOT_RUN = "not run"
 
 

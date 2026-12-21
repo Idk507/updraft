@@ -24,6 +24,10 @@ class Precondition(RuntimeError):
     """The world is not what the plan assumed. Re-plan."""
 
 
+class Unfinished(Precondition):
+    """Cut off after it started: it may have had its effect, so it must not be blindly repeated (S4)."""
+
+
 _VK = {
     "enter": 0x0D, "tab": 0x09, "backspace": 0x08, "delete": 0x2E, "space": 0x20,
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,

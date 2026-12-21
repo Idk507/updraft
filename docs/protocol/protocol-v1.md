@@ -98,3 +98,13 @@ Additive within v1.
   sends a new `uia.snapshot`.
 - One snapshot is good for one command: a second command with the same `observation` is ignored (a `deny` report does
   not count).
+
+## Additions for no replay (2026-12-21, ADR 0013 S4)
+
+Additive within v1.
+
+- `uia.snapshot` gains `unsure` (list of strings, default empty): steps the host sent that may or may not have
+  happened (stopped, cut off, or no result before a restart). The planner is told to look before doing one
+  again. The strings hold control names, which are untrusted data (INV-7), and never typed text.
+- `action.result.error` starts with `unfinished: ` when a step was cut off after it started (time, output or
+  disk limit). The status stays `precondition_failed`.

@@ -1,5 +1,7 @@
 """Round-trip tests for protocol v1 message models."""
 
+from pathlib import Path
+
 import pytest
 import updraft_protocol as p
 
@@ -11,6 +13,7 @@ BODIES = [
         id="look-1",
         window=WINDOW,
         elements=[p.Element(eid="e1", type="Button", name="Save", bounds=(1, 2, 3, 4))],
+        unsure=["click Button `Send`"],
     ),
     p.Actions(
         batch_id="b1",
@@ -42,6 +45,21 @@ def test_a_peer_without_observation_ids_still_parses_and_names_no_look() -> None
         '[{"cid": "c", "kind": "click", "target": "e1"}]}}'
     )
     assert isinstance(old, p.Actions) and old.commands[0].observation == ""
+
+
+def test_the_snapshot_fixture_parses_and_round_trips() -> None:
+    fixture = Path(__file__).resolve().parents[2] / "docs" / "protocol" / "fixtures" / "uia.snapshot.json"
+    body = p.decode(fixture.read_bytes())
+    assert isinstance(body, p.UiaSnapshot) and body.unsure == ["click Button `Send`"]
+    assert p.decode(p.encode(body)) == body
+
+
+def test_a_peer_without_the_unsure_list_still_parses() -> None:
+    old = p.decode(
+        '{"type": "uia.snapshot", "id": "1", "ts": 0, "data": {"window": '
+        '{"hwnd": 0, "title": "", "process": ""}, "elements": []}}'
+    )
+    assert isinstance(old, p.UiaSnapshot) and old.unsure == []
 
 
 def test_unknown_type_is_rejected() -> None:

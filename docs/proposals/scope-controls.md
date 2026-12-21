@@ -1,6 +1,6 @@
 # Proposal: keep Updraft within the user's scope
 
-Stages S1 to S3 built, 2026-12-21 ([ADR 0013](../adr/0013-scope-controls.md)); S4 and S5 not built. Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
+Stages S1 to S4 built, 2026-12-21 ([ADR 0013](../adr/0013-scope-controls.md)); S5 not built. Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
 
 ## Problem
 
@@ -34,7 +34,7 @@ Ordinary tasks must not get a new card. A control that makes Updraft ask about e
 | **S1 Close silent holes** | Ask before: double-click on a program or script; `delete` outside a text box; more irreversible words; `git clone` or `docker pull` from an unfamiliar host; typing a schemeless address with a path or query that the user did not give. Strip more credential variables, also for Chrome and Start-menu apps. | A test per rule; the 35 evals do not get worse; no new card in the ordinary-task tests |
 | **S2 Receipts** (control 5) | The host records each action and its outcome, and the final answer shows those facts. "Done" after a failed or absent action says so. No second model. | The Notepad case can no longer claim what did not happen |
 | **S3 Observation binding** (controls 2 and 4) | Each snapshot has an id; a command names it; the host re-checks window and control at dispatch and after a card, else refuses and looks again. An approval is single use. | Built. Tests that swap the control or window between looking and acting (`host/tests/safety/test_observation.py`); not yet tried on live apps |
-| **S4 No replay** (control 3) | "Dispatched" is logged before "done". After an interruption the outcome is "unknown" and the planner must look first. Repeating a command that is not safe to repeat asks. | Interrupt tests show no duplicate effect |
+| **S4 No replay** (control 3) | "Dispatched" is logged before "done". After an interruption the outcome is "unknown" and the planner must look first. Repeating a command that is not safe to repeat asks. | Built. Interrupt, timeout and restart tests (`host/tests/safety/test_no_replay.py`); not yet tried on live apps |
 | **S5 Separation** (control 1) | Options to study: restricted token, a second Windows account, Microsoft MXC. Own ADR. | A decision, not code |
 
 ## Not doing
@@ -76,3 +76,24 @@ Known holes after S3:
   until the step limit. An app that does not give the focus back after the card gets the key press refused.
 - A step refused when it was about to run shows as failed in the receipts; one refused on arrival is only
   in the audit log.
+
+What S4 does: the host writes a `dispatch` record before a command runs. A command that was sent and then
+stopped, blocked, errored, hit the time, output or disk limit, or has no result after a restart (last 48 hours)
+is unknown. Doing the same one again asks, on clicks and keys too, and the planner is given the list and told
+to look first. Approving the card settles it. Not asked about: files and folders, opening apps, web reads,
+scrolling, navigation keys, and listing or reading commands. A plain non-zero exit is "failed", not unknown.
+
+Known holes after S4:
+
+- The match is exact: same kind of step, same app, same control type and name, or the same command line (for
+  typing, the same length). The model can reach the same effect another way (Enter instead of a click, a
+  double-click, a reworded command, another button) and is not asked.
+- A control that renames itself after the step (Send becomes Sending...) is not recognised.
+- A step that finished and was reported is never questioned, even if the app then lost it. Nothing checks the
+  effect itself; "look first" is an instruction to the model, not enforced.
+- A step refused just before its first input is still treated as unknown, so it asks once without need.
+- An unknown step is remembered over a new task too, until it is approved or Updraft has restarted more than
+  48 hours later. The same exact click in an unrelated task then asks once.
+- An arrow key on a slider or spin box counts as navigation, so repeating it is not asked about.
+- A stop in the instant between a command finishing and the host reading its result marks it unknown now, but
+  the audit log says it finished, so a restart forgets it.

@@ -18,6 +18,7 @@ from updraft_host.__main__ import NO_APP, Controller
 from updraft_host.audit import AuditLog
 from updraft_host.input.executor import Precondition
 from updraft_host.input.gate import DispatchRefused
+from updraft_host.journal import Unsure
 from updraft_host.receipts import NOTHING_RAN, TROUBLE, Outcome, Receipts, describe, outcome_of
 from updraft_host.ui.answer_view import AnswerView
 from updraft_host.ui.cursor import CursorState
@@ -46,6 +47,7 @@ class Host:
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
         self.spent, self.card = "", None
+        self.unsure = Unsure()
         self.answers: list[str] = []
         self.messages: list[str] = []
         self.cursors: list[CursorState] = []

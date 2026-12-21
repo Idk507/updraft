@@ -12,6 +12,7 @@ import base64
 import binascii
 import contextlib
 import hmac
+import json
 import os
 import sys
 from collections.abc import Awaitable, Callable
@@ -33,6 +34,16 @@ MAX_DENIALS = 3
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
 Send = Callable[[p.messages.Body], Awaitable[None]]
+
+
+def _recall(say: str, command: p.Command) -> str:
+    """One history line: the model's words and what was really run, so it does not repeat it blindly."""
+    # never what was written or typed: a password would be repeated in every later prompt (INV-9)
+    args = {
+        k: v[:200] for k, v in command.args.items() if isinstance(v, str) and k not in ("content", "text")
+    }
+    shown = json.dumps(args, ensure_ascii=False).replace("<", "\\u003c")  # cannot form a tag
+    return f"{say} [{command.kind} {shown}]"
 
 
 class Session:
@@ -152,7 +163,7 @@ class Session:
             say = step.say
             if say == command.kind:  # the model left out its description: use the real command instead
                 say = " ".join(gate.describe(command, snapshot).split())[:200]
-            self._pending[command.cid] = say
+            self._pending[command.cid] = _recall(say, command)
             await self._send(p.Say(text=say))
             await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
             if command.verdict == "confirm":

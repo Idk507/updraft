@@ -24,7 +24,7 @@ from typing import IO
 from updraft_protocol import Command
 from updraft_protocol.rules import HIDING_CHARACTERS, KNOWN_APPS
 
-from updraft_host.input.executor import Precondition
+from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.tools import browser, system
 from updraft_host.tools.job import Job
@@ -288,7 +288,7 @@ class ToolRunner:
         if reason:
             message = f"I stopped the command because {reason}. What it wrote is still there."
             self.progress(message)  # on screen for the user, not only in the planner's error
-            raise Precondition(message)
+            raise Unfinished(message)
 
     def _shell(self, line: str, *, long: bool, max_written: int) -> str:
         shell = shutil.which("pwsh") or shutil.which("powershell")
@@ -318,12 +318,12 @@ class ToolRunner:
                         self._check_disk(job, max_written)
                         now = time.monotonic()
                         if now - started > limit:
-                            raise Precondition(f"the command was still running after {limit:.0f} s")
+                            raise Unfinished(f"the command was still running after {limit:.0f} s")
                         if now >= report_at:
                             report_at = now + 1
                             size = os.fstat(tail.fileno()).st_size
                             if size > MAX_OUTPUT_BYTES:
-                                raise Precondition("the command printed too much and was stopped")
+                                raise Unfinished("the command printed too much and was stopped")
                             self.progress(_progress_line(tail, size, now - started))
                         time.sleep(0.05)
                 except BaseException:

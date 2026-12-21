@@ -65,6 +65,8 @@ class UiaSnapshot(_Body):
     id: str = ""  # the host's name for this look at the screen; commands planned from it repeat it
     window: WindowInfo
     elements: list[Element]
+    # Steps the host sent that may or may not have happened, in words. Names in them are untrusted data.
+    unsure: list[str] = Field(default_factory=list)
 
 
 Verdict = Literal["allow", "confirm", "deny"]
