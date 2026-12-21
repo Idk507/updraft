@@ -63,6 +63,7 @@ AFTER_ACTION_MS = 700  # let the app react before the next snapshot
 OPEN_RETRY_MS = 500
 OPEN_RETRIES = 12  # with the first wait, an app gets about 8 s to show its window
 AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
+MAX_SCREEN_CHANGED = 3  # this many steps in a row refused because the screen did not hold still: stop
 TOOL_REVIEW_S = 30  # a terminal command takes longer to read than a button name
 NO_APP = p.UiaSnapshot(window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
 
@@ -122,7 +123,8 @@ class Worker:
 class Controller(QObject):
     guard_paused = Signal(str)
     guard_died = Signal()
-    executed = Signal(int, object, str, str, str)  # run id, Command, status, detail, output
+    # run id, Command, status, detail, output, and the screen check that refused it
+    executed = Signal(int, object, str, str, str, str)
     snapshot_ready = Signal(int, object, str)  # run id, UiaSnapshot or None, error
     progressed = Signal(int, str)  # run id, what a long command is doing
 
@@ -140,6 +142,7 @@ class Controller(QObject):
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
         self.receipts = Receipts()  # what really happened to each command of this task
+        self.screen_changed = 0  # steps in a row refused because the screen was not as looked at
         self.unsure = journal.Unsure.load(audit.path.parent)  # sent, perhaps not done (S4)
         for name in self.unsure.unread:  # their unfinished steps are forgotten: say so
             audit.write("journal.unreadable", "agent", file=name)
@@ -317,6 +320,8 @@ class Controller(QObject):
         if not resume:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
             self.receipts = Receipts()
+            self.unsure.new_task()
+        self.screen_changed = 0
         self.last_say = ""
         target = self.target
         self.audit.write(
@@ -549,8 +554,10 @@ class Controller(QObject):
 
         def job(uia: LiveUia) -> None:
             element = None
-            status, detail, output = "ok", "", ""
+            status, detail, output, changed = "ok", "", "", ""
             sent = False
+            hands: Executor | None = None
+            runner: ToolRunner | None = None
             try:
                 if run != self.run_id:
                     raise DispatchRefused("stale", "the task was stopped")
@@ -587,16 +594,19 @@ class Controller(QObject):
                     front = allowlist.foreground_window()
                     element = uia.recheck(command, target.pid, front, allowlist.window_pid)
                     record()
-                    Executor(
+                    hands = Executor(
                         gate,
                         target.pid,
                         uia.focus_is_password,
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
-                    ).run(command, element, approved=approved)
+                    )
+                    hands.run(command, element, approved=approved)
             except Unfinished as exc:  # it started and was cut off: not the same as having failed
                 status, detail = "precondition_failed", f"{journal.UNFINISHED}{exc}"
-            except (Precondition, ScreenChanged) as exc:
+            except ScreenChanged as exc:
+                status, detail, changed = "precondition_failed", str(exc), str(exc)
+            except Precondition as exc:
                 status, detail = "precondition_failed", str(exc)
             except DispatchRefused as exc:
                 status, detail = "blocked", f"{exc.code}: {exc}"
@@ -604,15 +614,24 @@ class Controller(QObject):
                 status, detail = "error", f"{type(exc).__name__}: {exc}"
             record_of: dict[str, object] = {}
             if sent:
-                lost = journal.unknown(status, detail, heard=run == self.run_id and self.running)
+                # Only a clear "nothing went out" counts: with any doubt the step stays unknown.
+                nothing = status != "ok" and (
+                    getattr(hands, "sent_input", None) is False or getattr(runner, "started", None) is False
+                )
+                if nothing:
+                    lost = unsure.unsent((run, command.cid))
+                else:
+                    lost = journal.unknown(status, detail, heard=run == self.run_id and self.running)
                 record_of = {"dispatch_id": dispatch_id, "unknown": lost}
             audit.command(command, element, status, detail, **record_of)
-            self.executed.emit(run, command, status, detail, output)
+            self.executed.emit(run, command, status, detail, output, changed)
 
         self.receipts.dispatched(command.cid)
         self.worker.submit(job)
 
-    def on_executed(self, run: int, command: Any, status: str, detail: str, output: str) -> None:
+    def on_executed(
+        self, run: int, command: Any, status: str, detail: str, output: str, changed: str = ""
+    ) -> None:
         heard = run == self.run_id and self.running
         # Before a late result is dropped: it can still show that a stopped command never happened.
         lost = self.unsure.ended((run, command.cid), status, detail, heard=heard)
@@ -632,6 +651,13 @@ class Controller(QObject):
         )
         if status in ("blocked", "error"):
             self.interrupt("stop_button", f"I stopped: {detail}")
+            return
+        self.screen_changed = self.screen_changed + 1 if changed else 0
+        if self.screen_changed >= MAX_SCREEN_CHANGED:
+            self.interrupt(
+                "stop_button",
+                f"I stopped: {MAX_SCREEN_CHANGED} times in a row I did not do the step, because {changed}.",
+            )
             return
         opened = command.kind == "open_app" and status == "ok"
 

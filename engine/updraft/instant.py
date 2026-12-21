@@ -27,6 +27,12 @@ class Instant:
     app: str = ""  # to open; empty for a scroll
     amount: int = 0
 
+    def outcome(self, snapshot: UiaSnapshot) -> str:
+        """What to tell the user, given the first look after the command ran."""
+        if self.app and not snapshot.window.hwnd:  # no window means "opened" would be a guess
+            return f"I started {self.app}, but I did not see its window show up."
+        return self.done
+
     def step(self, snapshot: UiaSnapshot, cid: str, *, spoken: bool = False) -> Step | None:
         """The command for this phrase on this screen, or None if the model has to look."""
         origin = ["USER_VOICE" if spoken else "USER"]

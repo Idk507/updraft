@@ -229,7 +229,9 @@ class LiveUia:
         if command.kind == "press":
             focus = self._focused(corner)
             # a focus that cannot be read cannot be compared, so the key is not pressed
-            if focus is None or self._focus is None or not self._focus.same_as(focus):
+            if focus is None or self._focus is None:
+                raise ScreenChanged("the keyboard focus cannot be read")
+            if not self._focus.same_as(focus):
                 raise ScreenChanged("the keyboard focus moved since I looked")
             return None
         entry = self._controls.get(command.target or "")

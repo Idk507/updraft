@@ -222,3 +222,22 @@ async def test_inv2_an_ok_after_stop_does_not_finish() -> None:
     await session.handle(p.ActionResult(ref="c1", status="ok"))
     await look(session, snapshot(look="look-2"))
     assert "Done: opened notepad." not in said(sent)
+
+
+async def test_an_app_whose_window_did_not_show_up_is_not_called_opened() -> None:
+    session, sent = await start(NoModel(), "open notepad")
+    await look(session, snapshot())
+    await session.handle(p.ActionResult(ref="c1", status="ok", output="opened notepad"))
+    nothing = p.UiaSnapshot(id="look-2", window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
+    await look(session, nothing)
+    assert "did not see its window show up" in said(sent)[-1] and "Done: opened notepad." not in said(sent)
+    assert sent[-1] == p.State(state="Done", task="open notepad")
+
+
+async def test_a_scroll_is_done_even_if_the_window_has_gone_since() -> None:
+    session, sent = await start(NoModel(), "scroll down")
+    await look(session, snapshot(document("e1", 100)))
+    await session.handle(p.ActionResult(ref="c1", status="ok"))
+    nothing = p.UiaSnapshot(id="look-2", window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
+    await look(session, nothing)
+    assert said(sent)[-1] == "Done: scrolled down."

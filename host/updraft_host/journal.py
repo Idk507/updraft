@@ -91,14 +91,23 @@ class Unsure:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._marked: dict[str, str] = {}  # fingerprint -> description
-        # Sent, and the task has not heard the outcome: (run, cid) -> fingerprint, description, repeatable
-        self._open: dict[tuple[int, str], tuple[str, str, bool]] = {}
+        self._earlier: set[str] = set()  # marked before this task: still asked about, not told to the planner
+        # Sent, and the task has not heard the outcome:
+        # (run, cid) -> fingerprint, description, repeatable, whether it was marked before this run
+        self._open: dict[tuple[int, str], tuple[str, str, bool, bool]] = {}
         self.unread: list[str] = []  # audit files that could not be read at start
 
     def mark(self, mark: str, description: str) -> None:
         with self._lock:
             self._marked.pop(mark, None)  # newest last
             self._marked[mark] = description
+            self._earlier.discard(mark)
+
+    def new_task(self) -> None:
+        """A new task: what is marked so far is left out of ``lines``. The marks stay, so repeating one of
+        those steps still asks."""
+        with self._lock:
+            self._earlier = set(self._marked)
 
     def has(self, mark: str) -> bool:
         with self._lock:
@@ -110,15 +119,33 @@ class Unsure:
 
     def lines(self) -> list[str]:
         with self._lock:
-            return list(dict.fromkeys(self._marked.values()))[-MAX_LINES:]
+            told = (text for mark, text in self._marked.items() if mark not in self._earlier)
+            return list(dict.fromkeys(told))[-MAX_LINES:]
 
     def sent(self, key: tuple[int, str], mark: str, description: str, *, repeatable: bool) -> None:
         """A command is on its way. One that was marked only gets here through an approved card, which
         answers the question; if this run of it ends unknown too, it is marked again."""
         with self._lock:
+            marked = mark in self._marked
             if not repeatable:
                 self.resolve(mark)
-            self._open[key] = (mark, description, repeatable)
+            self._open[key] = (mark, description, repeatable, marked)
+
+    def unsent(self, key: tuple[int, str]) -> bool:
+        """``key`` was recorded, then refused before any input went out or any process started: this run
+        changes nothing. True if the step was already unknown before it, and so still is."""
+        with self._lock:
+            entry = self._open.pop(key, None)
+            if entry is None:
+                return False
+            mark, description, repeatable, marked = entry
+            if repeatable:
+                return False
+            if marked:
+                self._marked[mark] = description  # not ``self.mark``: that would make it this task's
+            else:
+                self.resolve(mark)  # a stop may have marked it while it was still open
+            return marked
 
     def ended(self, key: tuple[int, str], status: str, detail: str, *, heard: bool) -> bool:
         """The result of ``key``. True if it was sent and nobody can tell whether it happened."""
@@ -126,11 +153,11 @@ class Unsure:
             entry = self._open.pop(key, None)
             if entry is None:
                 return False  # it was never sent
-            mark, description, repeatable = entry
+            mark, description, repeatable, _ = entry
             lost = unknown(status, detail, heard=heard)
             if not repeatable:
                 if lost:
-                    self.mark(mark, description)
+                    self._keep(mark, description)
                 else:  # also a late, plain failure: it did not happen after all
                     self.resolve(mark)
             return lost
@@ -138,9 +165,15 @@ class Unsure:
     def stop(self) -> None:
         """The task stops: whatever was sent and has no result is unknown until one arrives."""
         with self._lock:
-            for mark, description, repeatable in self._open.values():
+            for mark, description, repeatable, _ in self._open.values():
                 if not repeatable:
-                    self.mark(mark, description)
+                    self._keep(mark, description)
+
+    def _keep(self, mark: str, description: str) -> None:
+        """Mark it unless it is marked: a late word about an earlier task's step does not make it this
+        task's."""
+        if mark not in self._marked:
+            self.mark(mark, description)
 
     @classmethod
     def load(cls, directory: Path) -> Unsure:

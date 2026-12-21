@@ -65,8 +65,8 @@ class Session:
         self._pending: dict[str, str] = {}  # cid -> description, sent to the host and not yet answered
         self._job: asyncio.Task[None] | None = None
         self._instant: instant.Instant | None = None  # a phrase waiting for its first look at the screen
-        self._quick: tuple[str, str] | None = None  # (cid, "done" text) of an instant command not yet ok
-        self._reply = ""  # what to finish with at the next look, without asking the model
+        self._quick: tuple[str, instant.Instant] | None = None  # (cid, instant command) not yet ok
+        self._reply: instant.Instant | None = None  # finish at the next look, without asking the model
 
     async def handle(self, body: p.messages.Body) -> None:
         match body:
@@ -76,6 +76,7 @@ class Session:
                 job.add_done_callback(self._listening.discard)
             case p.TextInput(text=text, source=source):
                 self._cancel()
+                self._reading = set()  # cids start again at c1
                 word = text.strip().strip(".!").lower()
                 resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
                 if not resume:
@@ -91,7 +92,7 @@ class Session:
                 what = self._pending.pop(ref, None)
                 if what is not None and self._quick is not None and ref == self._quick[0]:
                     # Not ok: nothing is set, so the next look goes to the model, which reads why.
-                    self._reply = self._quick[1] if status == "ok" else ""
+                    self._reply = self._quick[1] if status == "ok" else None
                     self._quick = None
                 if ref in self._reading and (output or status == "precondition_failed"):
                     self.tainted = True
@@ -129,7 +130,7 @@ class Session:
         self._generation += 1
         self._active = False
         self._pending = {}
-        self._instant, self._quick, self._reply = None, None, ""
+        self._instant, self._quick, self._reply = None, None, None
         if self._job is not None and not self._job.done():
             self._job.cancel()
         self._job = None
@@ -141,8 +142,8 @@ class Session:
 
     async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         task = self.task or ""
-        if self._reply:
-            await self._finish(self._reply)
+        if self._reply is not None:
+            await self._finish(self._reply.outcome(snapshot))
             return
         quick, self._instant = self._instant, None  # the first look only
         for _ in range(MAX_DENIALS):
@@ -152,7 +153,7 @@ class Session:
             self._steps += 1
             cid = f"c{self._steps}"
             step = quick.step(snapshot, cid, spoken=self.voice) if quick else None
-            done, quick = quick.done if quick and step else "", None  # a refusal goes to the model
+            asked, quick = quick if step else None, None  # a refusal goes to the model
             if step is None:
                 try:
                     step = await planner.next_step(self._model, task, self.history, snapshot, cid)
@@ -181,7 +182,7 @@ class Session:
             if say == command.kind:  # the model left out its description: use the real command instead
                 say = " ".join(gate.describe(command, snapshot).split())[:200]
             self._pending[command.cid] = _recall(say, command)
-            self._quick = (command.cid, done) if done else None
+            self._quick = (command.cid, asked) if asked else None
             await self._send(p.Say(text=say))
             await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
             if command.verdict == "confirm":

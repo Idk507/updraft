@@ -3,6 +3,7 @@ unasked. Real controller and real journal, over the fake desktop of the S3 tests
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
@@ -20,9 +21,10 @@ import updraft_protocol as p
 from updraft import planner
 from updraft_host import __main__ as main
 from updraft_host import journal
+from updraft_host import tools as tool_runner
 from updraft_host.__main__ import Controller
-from updraft_host.input.executor import Precondition, Unfinished
-from updraft_host.input.gate import DispatchRefused
+from updraft_host.input.executor import Executor, Precondition, Unfinished
+from updraft_host.input.gate import DispatchGate, DispatchRefused
 from updraft_host.tools import ToolRunner
 
 pytestmark = pytest.mark.safety
@@ -36,6 +38,11 @@ class Crash(BaseException):
 
 def log(host: seen.Host) -> list[dict[str, Any]]:
     return [json.loads(line) for line in host.audit.path.read_text(encoding="utf-8").splitlines()]
+
+
+def result_record(host: seen.Host) -> dict[str, Any]:
+    """The audit record of the last command's result (an interrupt may be written after it)."""
+    return [record for record in log(host) if record["event"] == "command"][-1]
 
 
 def during(monkeypatch: pytest.MonkeyPatch, host: seen.Host, then: Any) -> None:
@@ -368,10 +375,10 @@ def test_inv9_the_journal_holds_no_typed_text(
     assert journal.Unsure.load(tmp_path).lines() == ["type into Edit `Name`"]
 
 
-def test_the_planner_is_told_after_continue(host: seen.Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    during(monkeypatch, host, lambda: stop(host))
-    host.on_command(host.command("click", "Save"))
+def typed(host: seen.Host, monkeypatch: pytest.MonkeyPatch, text: str) -> p.UiaSnapshot:
+    """The user types ``text`` in the bar; returns the first look the planner is then given."""
     host.later.clear()
+    host.running = False
     host.voice = SimpleNamespace(cancel=lambda: None)  # type: ignore[attr-defined]
     host.settings, host.args = None, SimpleNamespace(mode="drive")  # type: ignore[attr-defined]
     host.ensure_bar = lambda: True  # type: ignore[attr-defined]
@@ -379,13 +386,186 @@ def test_the_planner_is_told_after_continue(host: seen.Host, monkeypatch: pytest
     host.shell.release_bar_focus = lambda: None
     host.shell.start_session = lambda: None
     host.begin = types.MethodType(Controller.begin, host)  # type: ignore[attr-defined]
+    host.guard = SimpleNamespace(arm=lambda: None, disarm=lambda: None)
+    host.shell.cursor.set_state = lambda _: None
     monkeypatch.setattr(main.allowlist, "bring_to_front", lambda hwnd: True)
-    Controller.on_task(host, "continue")  # type: ignore[arg-type]
+    Controller.on_task(host, text)  # type: ignore[arg-type]
     host.settle()
     look = host.sent[-1]
-    assert isinstance(look, p.UiaSnapshot) and look.unsure == ["click Button `Save`"]
+    assert isinstance(look, p.UiaSnapshot)
+    return look
+
+
+def test_the_planner_is_told_after_continue(host: seen.Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    during(monkeypatch, host, lambda: stop(host))
+    host.on_command(host.command("click", "Save"))
+    look = typed(host, monkeypatch, "continue")
+    assert look.unsure == ["click Button `Save`"]
     asked = planner.render(host.task, [], look)[1]["content"]
     assert "may or may not have happened" in asked and "<unsure>\n- click Button `Save`\n</unsure>" in asked
+
+
+def test_inv5_a_new_task_is_not_told_but_is_still_asked(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    during(monkeypatch, host, lambda: stop(host))
+    host.on_command(host.command("click", "Save"))
+    assert typed(host, monkeypatch, "what time is it").unsure == []
+    assert typed(host, monkeypatch, "continue").unsure == []
+    reasons = cards(host)
+    host.on_command(host.command("click", "Save"))
+    assert reasons == ["Why I am asking: this may already have happened."] and not host.ran
+
+
+def test_a_step_that_ends_unknown_again_is_told_to_the_new_task(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    during(monkeypatch, host, lambda: stop(host))
+    host.on_command(host.command("click", "Save"))
+    typed(host, monkeypatch, "save the form")
+    during(monkeypatch, host, lambda: stop(host))
+    host.on_command(host.command("click", "Save"))
+    host.on_confirmed("c1")
+    host.settle()
+    assert typed(host, monkeypatch, "continue").unsure == ["click Button `Save`"]
+
+
+def test_a_late_result_of_an_earlier_task_stays_out_of_the_new_one(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cut() -> None:
+        stop(host)
+        typed(host, monkeypatch, "another task")
+
+    during(monkeypatch, host, cut)
+    host.on_command(host.command("click", "Save"))
+    assert host.unsure.lines() == []
+    assert host.unsure.has(journal.fingerprint(host.command("click", "Save"), host.snapshot))
+
+
+def refusing_gate(host: seen.Host, monkeypatch: pytest.MonkeyPatch, **change: Any) -> list[Any]:
+    """The real executor over a real gate that refuses; returns the input it sent."""
+    sent: list[Any] = []
+
+    def cursor() -> tuple[int, int]:  # the pointer goes where the last move put it
+        event = sent[-1][-1].mi
+        return round(event.dx * 1920 / 65536 - 0.5), round(event.dy * 1080 / 65536 - 0.5)
+
+    facts: dict[str, Any] = {
+        "overlay_can_take_focus": lambda: False,
+        "agent_may_act": lambda: True,
+        "pause_state": lambda: False,
+        "foreground_pid": lambda: seen.PID,
+        "window_at": lambda x, y: seen.PID,
+        "cursor_pos": cursor,
+    }
+    host.shell.dispatch_gate = lambda: DispatchGate(**{**facts, **change})
+    real = functools.partial(
+        Executor, send=sent.append, desktop=lambda: (0, 0, 1920, 1080), sleep=lambda _: None
+    )
+
+    def build(*args: Any, **kwargs: Any) -> Executor:
+        return real(*args, **{**kwargs, "glide_ms": 0})
+
+    monkeypatch.setattr(main, "Executor", build)
+    return sent
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"pause_state": lambda: True}, {"window_at": lambda x, y: 999}],
+    ids=["paused", "not-the-target-app"],
+)
+def test_inv10_a_click_refused_before_any_input_is_not_unknown(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: dict[str, Any]
+) -> None:
+    sent = refusing_gate(host, monkeypatch, **change)
+    host.on_command(host.command("click", "Save"))
+    assert not sent and host.results()[-1].status == "blocked"
+    assert not host.unsure.lines() and result_record(host)["unknown"] is False
+    assert not journal.Unsure.load(tmp_path).lines()
+
+
+def test_inv10_a_click_refused_after_the_move_stays_unknown(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = refusing_gate(host, monkeypatch, cursor_pos=lambda: (900, 900))
+    host.on_command(host.command("click", "Save"))
+    assert sent and host.unsure.lines() == ["click Button `Save`"] and result_record(host)["unknown"] is True
+
+
+def test_inv10_a_stop_before_any_input_leaves_no_mark(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def paused() -> bool:
+        stop(host)
+        return True
+
+    sent = refusing_gate(host, monkeypatch, pause_state=paused)
+    host.on_command(host.command("click", "Save"))
+    assert not sent and not host.unsure.lines() and result_record(host)["unknown"] is False
+
+
+def test_inv5_a_refused_repeat_keeps_the_earlier_mark_also_after_a_restart(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    unsure_click(monkeypatch, host)
+    sent = refusing_gate(host, monkeypatch, window_at=lambda x, y: 999)
+    host.on_command(host.command("click", "Save"))
+    host.on_confirmed("c1")
+    host.settle()
+    assert not sent and host.unsure.lines() == ["click Button `Save`"]
+    assert journal.Unsure.load(tmp_path).lines() == ["click Button `Save`"]
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_inv10_a_terminal_command_is_unknown_only_if_it_started(
+    host: seen.Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, started: bool
+) -> None:
+    calls: list[int] = []
+
+    def check_running() -> None:
+        calls.append(1)
+        if not started or len(calls) > 1:
+            raise DispatchRefused("paused", "the session is paused")
+
+    class Running:
+        pid, returncode = 0, None
+
+        def poll(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    launched: list[Any] = []
+
+    def popen(argv: Any, **kwargs: Any) -> Running:
+        launched.append(argv)
+        return Running()
+
+    monkeypatch.setattr(tool_runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(tool_runner.shutil, "which", lambda name: name)
+    monkeypatch.setattr(tool_runner.Job, "around", classmethod(lambda cls, process: cls(None)))
+    monkeypatch.setattr(tool_runner, "_kill_tree", lambda process: None)
+    host.shell.dispatch_gate = lambda: SimpleNamespace(check_running=check_running)
+    host.tools = lambda check=lambda: None, progress=None: ToolRunner(tmp_path / "work", check)  # type: ignore[attr-defined]
+    host.on_command(host.command("shell", command="docker pull nginx"))
+    host.settle()
+    assert len(launched) == int(started) and host.results()[-1].status == "blocked"
+    assert bool(host.unsure.lines()) is started and result_record(host)["unknown"] is started
+
+
+def test_inv10_a_half_typed_text_is_unfinished(host: seen.Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = refusing_gate(host, monkeypatch)
+    host.on_command(host.command("type", "Name", text="a\nb"))
+    host.on_confirmed("c1")  # a line break is asked about
+    host.settle()
+    assert sent and (host.results()[-1].error or "").startswith(journal.UNFINISHED)
+    assert host.unsure.lines() == ["type into Edit `Name`"]
 
 
 def test_inv7_a_name_in_the_unsure_list_cannot_form_a_tag() -> None:

@@ -103,6 +103,7 @@ class Host:
         self.drive, self.running, self.starting, self.spoken, self.tainted = True, True, False, False, False
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
+        self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None
         self.unsure = Unsure()
         self.target: TargetWindow | None = desktop.front
@@ -390,3 +391,50 @@ def test_inv4_a_key_is_not_pressed_when_the_focus_cannot_be_read(host: Host) -> 
     host.take_snapshot()
     host.on_command(host.command("press", keys="tab"))
     refused(host, "focus")
+
+
+def said(host: Host) -> list[str]:
+    heard: list[str] = []
+    host.message = lambda text, *, log=True: heard.append(text)  # type: ignore[method-assign]
+    return heard
+
+
+def press_refused(host: Host, times: int) -> None:
+    for _ in range(times):
+        host.on_command(host.command("press", keys="tab"))
+        host.settle()
+
+
+def test_inv4_a_focus_that_cannot_be_read_stops_the_task_after_three_tries(host: Host) -> None:
+    heard = said(host)
+    host.desktop.GetFocusedControl = lambda: None  # type: ignore[method-assign]
+    host.take_snapshot()
+    press_refused(host, 2)
+    assert host.running
+    press_refused(host, 1)
+    assert not host.running and not host.ran and "the keyboard focus cannot be read" in heard[-1]
+    assert isinstance(host.sent[-1], p.UserInterrupt) and len(host.results()) == 3
+
+
+def test_inv4_a_target_that_keeps_renaming_stops_the_task_after_three_tries(host: Host) -> None:
+    heard = said(host)
+    for name in ("Save 1", "Save 2", "Save 3"):
+        command = host.command("click", host.desktop.save.Name)
+        host.desktop.save.Name = name
+        host.on_command(command)
+        host.settle()
+    assert not host.running and "the target control moved, changed or went away" in heard[-1]
+
+
+def test_a_step_that_runs_starts_the_count_of_refusals_again(host: Host) -> None:
+    for _ in range(2):
+        for _ in range(2):
+            command = host.command("press", keys="tab")
+            host.desktop.focused = host.desktop.delete
+            host.on_command(command)
+            host.settle()
+            host.desktop.focused = host.desktop.name
+            host.take_snapshot()
+        host.on_command(host.command("click", "Save"))
+        host.settle()
+    assert host.running and len(host.ran) == 2

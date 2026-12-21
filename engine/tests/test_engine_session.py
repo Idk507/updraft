@@ -166,3 +166,28 @@ async def test_the_history_says_what_was_run_without_file_content_or_tags() -> N
     typed = p.Command(cid="c2", kind="type", args={"text": "hunter2"}, target="e1", verdict="allow")
     line = _recall("Typing", typed)
     assert "hunter2" not in line and line.startswith("Typing [type")
+
+
+async def test_inv7_a_new_task_forgets_which_commands_read_outside_text() -> None:
+    session, _ = await drive(
+        Scripted(
+            '{"say":"Searching","kind":"browse","query":"weather"}',
+            '{"say":"Saving","kind":"click","target":"e1"}',
+        )
+    )
+    await settle(session)
+    await session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    await session.handle(p.TextInput(text="save"))
+    await session.handle(snapshot())
+    await settle(session)
+    await session.handle(p.ActionResult(ref="c1", status="precondition_failed", error="it moved"))
+    assert session.tainted is False
+
+
+async def test_inv7_a_task_that_read_outside_text_stays_tainted_after_continue() -> None:
+    session, _ = await drive(Scripted('{"say":"Searching","kind":"browse","query":"weather"}'))
+    await settle(session)
+    await session.handle(p.ActionResult(ref="c1", status="ok", output="a page"))
+    await session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    await session.handle(p.TextInput(text="continue"))
+    assert session.tainted is True

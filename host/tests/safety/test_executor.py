@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from updraft_host.input import sendinput as si
-from updraft_host.input.executor import Executor, Precondition, combo_events
+from updraft_host.input.executor import Executor, Precondition, Unfinished, combo_events
 from updraft_host.input.gate import DispatchGate, DispatchRefused
 from updraft_protocol import Command, Element
 
@@ -304,3 +304,24 @@ def test_inv2_the_final_move_is_checked_for_a_pause_too() -> None:
     with pytest.raises(DispatchRefused):
         _gliding(w).run(cmd("click"), EDIT)
     assert buttons(w) == 0
+
+
+def test_inv10_a_line_break_after_typing_began_is_unfinished_not_failed() -> None:
+    w = World()
+    with pytest.raises(Unfinished, match="line break"):
+        w.executor().run(cmd("type", text="a\nb"), EDIT)
+    assert len(w.sent) == 3  # move, click, "a"
+
+
+@pytest.mark.parametrize(
+    ("change", "sent"),
+    [({"paused": True}, False), ({"under": 999}, False), ({"password": True}, True)],
+    ids=["paused", "another-window", "password-after-the-click"],
+)
+def test_inv10_the_executor_says_whether_any_input_went_out(change: dict[str, Any], sent: bool) -> None:
+    w = World()
+    vars(w).update(change)
+    hands = w.executor()
+    with pytest.raises(DispatchRefused):
+        hands.run(cmd("type", text="abc"), EDIT)
+    assert hands.sent_input is sent

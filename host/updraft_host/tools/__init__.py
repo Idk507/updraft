@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 
@@ -139,6 +139,7 @@ class ToolRunner:
     progress: Callable[[str], None] = lambda _line: (
         None
     )  # told what a running command is doing, about once a second
+    started: bool = field(default=False, init=False)  # True once anything may have had an effect (S4)
 
     def resolve(self, path: str) -> Path:
         return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
@@ -183,6 +184,7 @@ class ToolRunner:
         if not approved and (command.verdict == "confirm" or self.needs_review(command)):
             raise DispatchRefused("not_approved", "this command needs the user's approval first (INV-5)")
         self.check_running()
+        self.started = True
         self.workspace.mkdir(parents=True, exist_ok=True)
         args = command.args
         try:

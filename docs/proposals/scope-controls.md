@@ -72,16 +72,18 @@ Known holes after S3:
 - A control that looks the same but now means something else passes, for example the same "OK" under a new message.
 - A tick box or option that changed state is not noticed, so the click flips it back.
 - Terminal, file and web commands act on no control, so their cards are single use but not tied to the screen.
-- A target that keeps renaming or moving itself (a counter in the focused page's title) is refused every time,
-  until the step limit. An app that does not give the focus back after the card gets the key press refused.
+- A target that keeps renaming or moving itself (a counter in the focused page's title) is refused every time;
+  after three refusals in a row the task stops and names the check. A step that runs in between starts the count
+  again. An app that does not give the focus back after the card gets the key press refused.
 - A step refused when it was about to run shows as failed in the receipts; one refused on arrival is only
   in the audit log.
 
 What S4 does: the host writes a `dispatch` record before a command runs. A command that was sent and then
 stopped, blocked, errored, hit the time, output or disk limit, or has no result after a restart (last 48 hours)
-is unknown. Doing the same one again asks, on clicks and keys too, and the planner is given the list and told
-to look first. Approving the card settles it. Not asked about: files and folders, opening apps, web reads,
-scrolling, navigation keys, and listing or reading commands. A plain non-zero exit is "failed", not unknown.
+is unknown, except one refused or stopped before any input was sent or any process started. A text that was
+partly typed is unknown. Doing the same one again asks, on clicks and keys too. The planner is given the steps
+that became unknown during the current task and told to look first. Approving the card settles it. Not asked
+about: files and folders, opening apps, web reads, scrolling, navigation keys, and listing or reading commands. A plain non-zero exit is "failed", not unknown.
 
 Known holes after S4:
 
@@ -91,9 +93,14 @@ Known holes after S4:
 - A control that renames itself after the step (Send becomes Sending...) is not recognised.
 - A step that finished and was reported is never questioned, even if the app then lost it. Nothing checks the
   effect itself; "look first" is an instruction to the model, not enforced.
-- A step refused just before its first input is still treated as unknown, so it asks once without need.
+- Any input sent counts, also a pointer move or the click that focuses a box: a step refused after that (a
+  password field has focus) is unknown although its main effect did not happen. A terminal command counts as
+  started once the last pause check before it has passed.
+- A stop that sent nothing can still show as "interrupted (unknown)" in the receipts, and after "continue" the
+  journal is right but that line stays.
 - An unknown step is remembered over a new task too, until it is approved or Updraft has restarted more than
-  48 hours later. The same exact click in an unrelated task then asks once.
+  48 hours later. The same exact click in an unrelated task then asks once. The planner of that task is not
+  told about it beforehand.
 - An arrow key on a slider or spin box counts as navigation, so repeating it is not asked about.
 - A stop in the instant between a command finishing and the host reading its result marks it unknown now, but
   the audit log says it finished, so a restart forgets it.

@@ -68,9 +68,21 @@ class Executor:
     announce: Callable[[tuple[int, int], tuple[int, int], int], None] | None = (
         None  # (from, to, ms), for the cursor
     )
+    sent_input: bool = field(default=False, init=False)  # True from the first attempt to send anything (S4)
 
     def run(self, command: Command, element: Element | None, *, approved: bool = False) -> None:
-        """Perform ``command``. Raises ``DispatchRefused`` or ``Precondition`` otherwise."""
+        """Perform ``command``. Raises ``DispatchRefused`` or ``Precondition`` otherwise; ``Unfinished`` if
+        a precondition failed after input had already gone out."""
+        try:
+            self._perform(command, element, approved=approved)
+        except Unfinished:
+            raise
+        except Precondition as exc:
+            if not self.sent_input:
+                raise
+            raise Unfinished(str(exc)) from exc
+
+    def _perform(self, command: Command, element: Element | None, *, approved: bool) -> None:
         if command.verdict not in ("allow", "confirm"):
             raise DispatchRefused("denied", "the safety gate did not allow this command")
         if command.verdict == "confirm" and not approved:
@@ -116,9 +128,13 @@ class Executor:
         self.gate.check("key")
         self._owns(self.gate.foreground_pid())
 
+    def _emit(self, events: Sequence[si.INPUT]) -> None:
+        self.sent_input = True  # before the call: one that fails may have injected part of it
+        self.send(events)
+
     def _send_keys(self, events: list[si.INPUT]) -> None:
         try:
-            self.send(events)
+            self._emit(events)
         except OSError:
             # Part of the sequence may have gone in. Releasing a key is always safe: release them all (INV-1).
             with contextlib.suppress(OSError):
@@ -141,14 +157,14 @@ class Executor:
         self._owns(self.gate.window_at(*point))
         self._glide(point, desktop)
         self.gate.check_glide()  # the last pause check was before the previous step and a short sleep
-        self.send([si.mouse(0, *point, desktop)])
+        self._emit([si.mouse(0, *point, desktop)])
         self.sleep(0.05)
         where = self.gate.cursor_pos()
         if abs(where[0] - point[0]) > 2 or abs(where[1] - point[1]) > 2:
             raise DispatchRefused("cursor_moved", "the pointer is not where it was put")
         self.gate.check_cursor()
         self._owns(self.gate.window_at(*where))
-        self.send(events(desktop))
+        self._emit(events(desktop))
 
     def _glide(self, point: tuple[int, int], desktop: tuple[int, int, int, int]) -> None:
         """Travel to ``point`` along an ease-out path instead of jumping. The target was already checked; each
@@ -168,7 +184,7 @@ class Executor:
                 self.announce(start, point, self.glide_ms)
         for step in path:
             self.gate.check_glide()
-            self.send([si.mouse(0, *step, desktop)])
+            self._emit([si.mouse(0, *step, desktop)])
             self.sleep(self.glide_ms / 1000 / (len(path) + 1))
 
     def _click(self, point: tuple[int, int], *, times: int) -> None:
@@ -201,7 +217,7 @@ class Executor:
                 for i in range(0, len(units), 2):
                     unit = units[i] | (units[i + 1] << 8)
                     events += [si.unicode_char(unit), si.unicode_char(unit, up=True)]
-                self.send(events)
+                self._emit(events)
             self.sleep(self.char_delay)
 
 
