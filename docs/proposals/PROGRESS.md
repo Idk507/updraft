@@ -22,6 +22,8 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-22: scope controls S3 and S4 built and review fixes made; Store apps judged by the app inside the frame
+  (Settings was not blocked before); offline R3 parts, not wired in; ADR 0014 and 0015 proposed. None tried live.
 - 2026-12-22: R5, first half: instant commands (`engine/updraft/instant.py`: "open/launch <known app>",
   "scroll up/down" on the largest Document) skip the model, not the gate. Not yet tried live. Left for the owner:
   up to 6 commands per turn (batching beyond R0 conflicts with INV-6) and "next tab" (ctrl+tab needs a gate

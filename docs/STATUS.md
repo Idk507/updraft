@@ -1,5 +1,16 @@
 # Status
 
+## 2026-12-22: scope controls, instant commands
+
+Tested by unit tests and review only. **None of this has been tried live in the running app.**
+
+- A command on a control runs only if the window and control are still the ones looked at; an approval works once.
+- A step that may or may not have happened asks before it is repeated, also after a restart.
+- "open/launch <known app>" and "scroll up/down" skip the model, not the gate.
+- Store apps are identified by the app inside their frame, so Settings and Windows Security are blocked.
+- Screenshot masking and point-to-control code exists but is not wired in: nothing new leaves the PC.
+- Proposed, not decided: [ADR 0014](adr/0014-separation-of-authority.md) (separate the agent from the owner's
+  rights) and [ADR 0015](adr/0015-sight.md) (send screenshots).
 
 ## 2026-12-16 night: ask my laptop, evals, new look
 
@@ -14,8 +25,9 @@
 
 ## Current phase
 
-- Working: typed commands end to end (guard, host, engine, command bar, review pill), Watch-only by default, Drive on
-  allowlisted apps (ADR 0006). Start with `run.ps1`. Verified live on the fixture app on 2026-12-16.
+- Working: typed commands end to end (guard, host, engine, command bar, review pill). Since ADR 0012 it acts by
+  default, in any app except a short never-act list; Watch-only is a setting. Start with `run.ps1`. Verified live on the
+  fixture app on 2026-12-16.
 - Also working (ADR 0008, verified live 2026-12-16): terminal commands with a Confirm card, creating files and folders
   in `~/UpdraftWorkspace`, opening VS Code, searching the web in Chrome and answering from the results.
 - Waiting on: the owner's evaluation of that build. Next in that list: read-only email.
@@ -42,4 +54,4 @@
 - Product name (placeholder "Updraft")
 - Default NIM models per lane (planner, decide, ground, speech): pick after `/nim-check`
 - Hosted NIM vs self-hosted NIM (WSL2 + GPU) for daily development, measured from India
-- Licence and when to open the repository
+- Licence (the repository is public on GitHub and has none)

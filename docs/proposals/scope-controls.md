@@ -1,6 +1,6 @@
 # Proposal: keep Updraft within the user's scope
 
-Stages S1 to S4 built, 2026-12-21 ([ADR 0013](../adr/0013-scope-controls.md)); S5 not built. Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
+Stages S1 to S4 built, 2026-12-21, with review fixes on 2026-12-22 ([ADR 0013](../adr/0013-scope-controls.md)); not yet tried live in the running app. S5 not built, only studied ([ADR 0014](../adr/0014-separation-of-authority.md), Proposed). Based on [the research note](../research/2026-12-noca-five-controls.md) and a code inventory.
 
 ## Problem
 
@@ -13,9 +13,9 @@ ADR 0012 made Updraft act by default. The inventory found places where it can no
 - The model's "Done" is not checked. It once said it had typed into Notepad when it had written a file.
 - Programs Updraft starts can see credentials in environment variables such as `GH_PAT` or `DATABASE_URL`.
 
-## Where Updraft stands against the five controls
+## Where Updraft stood against the five controls before this work
 
-| Control | Today | Missing |
+| Control | Then | Missing then |
 | --- | --- | --- |
 | Separation of authority | NVIDIA key kept out of commands; guard is a separate process | Same user rights as the owner; no sandbox; partial env filtering |
 | Observation-bound actions | Target process pinned; overlay and window-under-point checks | No observation id; a changed control or window is not refused |
@@ -35,7 +35,7 @@ Ordinary tasks must not get a new card. A control that makes Updraft ask about e
 | **S2 Receipts** (control 5) | The host records each action and its outcome, and the final answer shows those facts. "Done" after a failed or absent action says so. No second model. | The Notepad case can no longer claim what did not happen |
 | **S3 Observation binding** (controls 2 and 4) | Each snapshot has an id; a command names it; the host re-checks window and control at dispatch and after a card, else refuses and looks again. An approval is single use. | Built. Tests that swap the control or window between looking and acting (`host/tests/safety/test_observation.py`); not yet tried on live apps |
 | **S4 No replay** (control 3) | "Dispatched" is logged before "done". After an interruption the outcome is "unknown" and the planner must look first. Repeating a command that is not safe to repeat asks. | Built. Interrupt, timeout and restart tests (`host/tests/safety/test_no_replay.py`); not yet tried on live apps |
-| **S5 Separation** (control 1) | Options to study: restricted token, a second Windows account, Microsoft MXC. Own ADR. | A decision, not code |
+| **S5 Separation** (control 1) | Options to study: restricted token, a second Windows account, Microsoft MXC. Own ADR. | A decision, not code. Studied in ADR 0014; not decided |
 
 ## Not doing
 
@@ -61,7 +61,8 @@ recognised.
 What S3 binds: a command on a control runs only from the latest snapshot, once, and only if the window (handle and
 process, no other window of that app in front, not newly disabled by a dialog) and the control (type, name,
 automation id, place inside the window within 8 px) are unchanged. A key press needs the same focused control.
-Replacing text also needs the same text as before. An approval works once.
+Replacing text also needs the same text as before. An approval works once. For a Store app the process is the app
+inside the frame, not the shared frame host; if that cannot be told, the step is refused.
 
 Known holes after S3:
 

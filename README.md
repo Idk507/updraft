@@ -13,8 +13,8 @@ with you: project memory, rules, skills, hooks, subagents, MCP servers and the s
 | `.claude/rules/*.md` | Path-scoped rules | Windows host, engine, protocol, safety-critical and bench rules load only for matching files |
 | `.claude/settings.json` | Permissions, env, hooks | Allows uv test/lint commands, asks before pushes and runs, denies secrets and destructive commands |
 | `.claude/hooks/*.py` | 7 Python hooks (exec form, no shell needed) | See "Hooks" below |
-| `.claude/agents/*.md` | 10 subagents | Specialists with their own context and tool limits |
-| `.claude/skills/*/SKILL.md` | 12 skills (`/name` commands) | Phase kickoff, gate check, NIM check, protocol change, interop, safety rule, ... |
+| `.claude/agents/*.md` | 12 subagents | Specialists with their own context and tool limits |
+| `.claude/skills/*/SKILL.md` | 15 skills (`/name` commands) | Phase kickoff, gate check, NIM check, protocol change, interop, safety rule, ... |
 | `.mcp.json` | Project MCP servers | Microsoft Learn docs, Context7 library docs, GitHub |
 | `docs/` | PRD, architecture, roadmap, status, protocol v1, NIM notes, threat model, benchmark spec, gap analysis, ADRs | The specs the skills and agents read |
 | `pyproject.toml`, `shared/`, `host/`, `engine/` | uv workspace with three packages | Dependencies, ruff, mypy, pytest config |
@@ -68,7 +68,7 @@ The guard runs alone so the pause path never waits on the host's busy Python thr
    Without `GITHUB_PAT`, remove the `github` entry from `.mcp.json` or decline it when prompted.
 
 6. Start Claude Code in the repo root: `claude`. Approve the project MCP servers. Check `/mcp`, `/hooks`
-   (7 hooks), `/agents` (10 subagents), and type `/` to see the skills.
+   (7 hooks), `/agents` (12 subagents), and type `/` to see the skills.
 
 7. Paste the kickoff prompt below.
 
@@ -132,6 +132,8 @@ Test a hook by hand:
 | `test-runner` | haiku | Runs suites, returns short failure summaries |
 | `benchmark-analyst` | sonnet | Bench reports and gate tables |
 | `research-scout` | sonnet | Current papers and API docs |
+| `agent-evaluator` | inherited | Runs task evals and checks the phase gate |
+| `ui-designer` | inherited | Designs and reviews the PySide6 UI |
 
 These model names pick which Claude model runs each subagent inside Claude Code. They are separate from
 the NIM models Updraft itself calls at runtime.
@@ -140,7 +142,7 @@ the NIM models Updraft itself calls at runtime.
 
 `/phase-kickoff`, `/gate-check`, `/nim-check`, `/new-protocol-message`, `/add-win32-interop`,
 `/add-uia-action`, `/add-model-provider`, `/add-safety-rule`, `/add-benchmark-task`, `/latency-report`,
-`/write-adr`, `/red-team-injection`.
+`/write-adr`, `/red-team-injection`, `/adlc`, `/gui-quality`, `/ui-design`.
 
 ## Optional: drive a test VM through Windows-MCP
 

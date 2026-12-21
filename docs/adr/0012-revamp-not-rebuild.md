@@ -2,8 +2,9 @@
 
 - Status: Accepted (2026-12-19). The owner approved D1 to D4 in chat. Supersedes the default in ADR 0003 and the
   allowlist and watch-only parts of ADR 0006.
-- Built so far: R1 (act), see the log in docs/proposals/PROGRESS.md. Terminals stay on the denylist, and so does
-  claude.exe: typing into a terminal would bypass the review of terminal commands.
+- Built so far: R1 (act), R2 (orb), R4 (cursor), the instant commands of R5, and offline parts of R3 that are not
+  wired in ([ADR 0015](0015-sight.md), Proposed); see the log in docs/proposals/PROGRESS.md. Terminals stay on the
+  denylist, and so does claude.exe: typing into a terminal would bypass the review of terminal commands.
 - Evidence: [docs/research/2026-12-freefall-deep-dive.md](../research/2026-12-freefall-deep-dive.md)
 
 ## Context
