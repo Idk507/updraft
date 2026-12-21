@@ -20,7 +20,7 @@ from updraft_host.input.approval import Approval
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.journal import Unsure
 from updraft_host.receipts import Receipts
-from updraft_host.uia.live import LiveUia
+from updraft_host.uia.live import LiveUia, ScreenChanged
 
 pytestmark = pytest.mark.safety
 
@@ -225,6 +225,34 @@ def test_inv4_a_control_swapped_between_looking_and_acting_is_not_clicked(host: 
     change(host.desktop.save)
     host.on_command(command)
     refused(host, "control")
+
+
+def test_inv4_a_control_that_was_already_greyed_out_is_refused_as_greyed_out() -> None:
+    # The host's rules deny a click on a control the snapshot shows disabled; the re-check refuses it too.
+    desktop = Desktop()
+    desktop.save.IsEnabled = False
+    uia = LiveUia(desktop)
+    snap = uia.snapshot(HWND, "App", "app.exe")
+    save = next(e for e in snap.elements if e.name == "Save")
+    assert not save.enabled
+    command = p.Command(cid="c1", kind="click", target=save.eid, verdict="allow", observation=snap.id)
+    with pytest.raises(ScreenChanged, match=r"^the target control is greyed out$"):
+        uia.recheck(command, PID, desktop.front, desktop.owners.get)
+
+
+def test_inv4_a_control_that_greys_out_after_the_look_is_refused_as_greyed_out(host: Host) -> None:
+    command = host.command("click", "Save")
+    host.desktop.save.IsEnabled = False
+    host.on_command(command)
+    refused(host, "the target control is greyed out")
+
+
+def test_inv4_a_greyed_out_control_that_also_changed_is_refused_as_changed(host: Host) -> None:
+    command = host.command("click", "Save")
+    host.desktop.save.IsEnabled = False
+    host.desktop.save.Name = "Delete all"
+    host.on_command(command)
+    refused(host, "moved, changed or went away")
 
 
 def test_inv4_a_window_that_a_dialog_has_disabled_is_not_acted_on(host: Host) -> None:

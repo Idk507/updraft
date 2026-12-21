@@ -239,8 +239,10 @@ class LiveUia:
             raise ScreenChanged("the target control was not on the screen I looked at")
         control, seen, value = entry
         element = _describe(control, command.target or "")
-        if element is None or not element.enabled or not seen.same_as(_identity(control, element, corner)):
+        if element is None or not seen.same_as(_identity(control, element, corner)):
             raise ScreenChanged("the target control moved, changed or went away since I looked")
+        if not element.enabled:  # the same control, but it would ignore the click (or was always greyed out)
+            raise ScreenChanged("the target control is greyed out")
         if command.kind == "type" and command.args.get("clear") and element.value != value:
             raise ScreenChanged("the text in that box changed since I looked")
         return element

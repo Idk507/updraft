@@ -1,6 +1,9 @@
 """Which windows Updraft may act in (ADR 0006)."""
 
+import sys
+
 import pytest
+from updraft_host.input import allowlist
 from updraft_host.input.allowlist import DEFAULT_APPS, NEVER, TargetWindow, allowed, is_opened_window
 
 
@@ -66,3 +69,120 @@ def test_inv8_after_opening_an_app_only_its_own_allowed_window_is_taken() -> Non
     assert not is_opened_window(other, "calculator", 1, anything)  # nothing changed
     assert is_opened_window(other, "calculator", 2, anything)
     assert not is_opened_window(settings, "settings", 1, anything)  # denylisted
+
+
+# ---- UWP apps live inside a frame window owned by ApplicationFrameHost.exe ---------------------------------
+# Seen live: Calculator's top-level window belongs to ApplicationFrameHost.exe; the app itself owns the child
+# window of class Windows.UI.Core.CoreWindow. The app inside the frame is what the checks must judge.
+
+FRAME_HOST = 500
+NAMES = {
+    FRAME_HOST: "ApplicationFrameHost.exe", 600: "SystemSettings.exe", 700: "CalculatorApp.exe",
+    800: "Notepad.exe", 900: "Photos.exe",
+}  # fmt: skip
+
+
+class FakeDesktop:
+    """Top-level windows and their CoreWindow children, as the Win32 lookups would report them."""
+
+    def __init__(self) -> None:
+        self.owner = {10: FRAME_HOST, 20: FRAME_HOST, 30: 800, 40: FRAME_HOST, 50: FRAME_HOST, 60: FRAME_HOST}
+        self.cores = {10: [11], 20: [21], 40: [], 50: [51, 52], 60: [61], 30: []}
+        self.owner |= {11: 600, 21: 700, 51: 700, 52: 900, 61: FRAME_HOST}
+        self.front = 10
+        self.looked: list[int] = []
+
+    def cores_of(self, hwnd: int) -> list[int]:
+        self.looked.append(hwnd)
+        return self.cores.get(hwnd, [])
+
+
+@pytest.fixture
+def desk(monkeypatch: pytest.MonkeyPatch) -> FakeDesktop:
+    fake = FakeDesktop()
+    monkeypatch.setattr(allowlist, "_owner_pid", fake.owner.get)
+    monkeypatch.setattr(allowlist, "process_name", lambda pid: NAMES.get(pid, ""))
+    monkeypatch.setattr(allowlist, "_core_windows", fake.cores_of)
+    monkeypatch.setattr(allowlist, "_foreground_hwnd", lambda: fake.front)
+    monkeypatch.setattr(allowlist, "_window_title", lambda hwnd: "Title")
+    return fake
+
+
+@pytest.mark.safety
+def test_inv4_settings_inside_a_uwp_frame_is_refused_even_when_any_app_is_allowed(desk: FakeDesktop) -> None:
+    front = allowlist.foreground_window()
+    assert front is not None and front.process == "SystemSettings.exe" and front.pid == 600
+    assert not allowed(front, DEFAULT_APPS)
+    assert allowlist.window_pid(10) == 600
+
+
+@pytest.mark.safety
+def test_inv4_calculator_inside_its_frame_is_still_allowed(desk: FakeDesktop) -> None:
+    desk.front = 20
+    front = allowlist.foreground_window()
+    assert front == TargetWindow(20, 700, "Title", "CalculatorApp.exe")
+    assert allowed(front, DEFAULT_APPS)
+
+
+@pytest.mark.safety
+def test_inv4_two_uwp_apps_are_not_the_same_app(desk: FakeDesktop) -> None:
+    assert allowlist.window_pid(10) != allowlist.window_pid(20)
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize(
+    "hwnd", [40, 50, 60], ids=["no app inside", "two apps inside", "only the frame host inside"]
+)
+def test_inv4_a_frame_whose_app_cannot_be_told_is_refused(desk: FakeDesktop, hwnd: int) -> None:
+    desk.front = hwnd
+    assert allowlist.window_pid(hwnd) is None
+    front = allowlist.foreground_window()
+    assert front is not None and front.process == ""
+    assert not allowed(front, DEFAULT_APPS)
+
+
+@pytest.mark.safety
+def test_inv4_an_ordinary_window_is_judged_by_its_own_process(desk: FakeDesktop) -> None:
+    desk.front = 30
+    assert allowlist.foreground_window() == TargetWindow(30, 800, "Title", "Notepad.exe")
+    assert allowlist.window_pid(30) == 800 and 30 not in desk.looked
+
+
+@pytest.mark.safety
+def test_inv4_a_gone_window_has_no_app(desk: FakeDesktop) -> None:
+    desk.front = 99
+    assert allowlist.window_pid(99) is None and allowlist.foreground_window() is None
+
+
+@pytest.mark.safety
+def test_inv4_the_frame_host_itself_is_never_allowed() -> None:
+    assert not allowed(window("ApplicationFrameHost.exe"), ("*", "applicationframehost.exe"))
+
+
+@pytest.mark.safety
+def test_inv4_the_input_gate_sees_the_app_inside_the_frame(
+    desk: FakeDesktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from updraft_host.overlay import winapi
+
+    monkeypatch.setattr(winapi, "_lib", lambda: SimpleNamespace(GetForegroundWindow=lambda: desk.front))
+    monkeypatch.setattr(winapi, "_root_window_at", lambda x, y: {1: 10, 2: 20, 4: 40}.get(x))
+    assert winapi.foreground_window_pid() == 600
+    desk.front = 40
+    assert winapi.foreground_window_pid() is None  # the gate refuses keys: "no foreground window"
+    assert winapi.window_at_point(1, 0) == 600 and winapi.window_at_point(2, 0) == 700
+    assert winapi.window_at_point(3, 0) is None
+    with pytest.raises(winapi.OverlayError):
+        winapi.window_at_point(4, 0)  # the gate refuses the click as unreadable
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
+def test_the_win32_lookups_answer_for_a_window_that_does_not_exist() -> None:
+    assert allowlist.window_pid(0x7FFFFFF0) is None
+    assert allowlist._core_windows(0x7FFFFFF0) == []
+
+
+def test_inv4_windows_security_is_never_allowed() -> None:
+    assert "sechealthui.exe" in allowlist.NEVER and "systemsettings.exe" in allowlist.NEVER

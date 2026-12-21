@@ -231,16 +231,16 @@ def pause_event_state() -> bool | None:
 
 
 def foreground_window_pid() -> int | None:
-    """Process id that owns the foreground window, or None when there is no foreground window right now.
+    """Process id of the app in the foreground window (for a UWP frame, the app inside it, see
+    ``allowlist.window_pid``), or None when there is no foreground window or its app cannot be told.
 
     https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getforegroundwindow"""
-    user32 = _lib()
-    hwnd = user32.GetForegroundWindow()
+    from updraft_host.input import allowlist  # a leaf module; imported here to keep this one light
+
+    hwnd = _lib().GetForegroundWindow()
     if not hwnd:
         return None
-    pid = wintypes.DWORD(0)
-    user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-    return int(pid.value) or None
+    return allowlist.window_pid(int(hwnd))
 
 
 GA_ROOT = 2
@@ -260,14 +260,18 @@ def window_at_point(x: int, y: int) -> int | None:
     (WS_EX_TRANSPARENT) are skipped by the OS, so they are never reported. Raises OverlayError if the window
     disappears while it is being read (the caller must treat that as unreadable, not as "not ours").
 
+    For a UWP frame the answer is the app inside it; if that cannot be told, OverlayError as well.
+
     https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-windowfrompoint and GetAncestor."""
+    from updraft_host.input import allowlist
+
     root = _root_window_at(x, y)
     if root is None:
         return None
-    pid = wintypes.DWORD(0)
-    if not _lib().GetWindowThreadProcessId(wintypes.HWND(root), ctypes.byref(pid)) or not pid.value:
-        raise OverlayError("the window under the point went away while it was being read")
-    return int(pid.value)
+    pid = allowlist.window_pid(root)
+    if pid is None:
+        raise OverlayError("the window under the point went away, or which app it shows cannot be told")
+    return pid
 
 
 MONITOR_DEFAULTTONULL = 0

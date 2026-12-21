@@ -27,3 +27,7 @@ Drive mode may run on the dev PC when all of these hold:
   INV-12. A bug in the executor can now affect the dev PC, which is why the allowlist is checked per input event.
 - Latency impact: one `GetWindowThreadProcessId` and process-name lookup per input event.
 - The Claude Code hook that asks before `--mode drive` is deliberately left as it is.
+
+Note, 2026-12-22: a Store app's window belongs to `ApplicationFrameHost.exe`. The allowlist now judges it by the app
+inside the frame, so a Store app is named by its own exe (for example `calculatorapp.exe`), the blocked list covers
+Settings and Windows Security, and a frame whose app cannot be told is refused.

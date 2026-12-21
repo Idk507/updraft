@@ -19,7 +19,8 @@ NEVER = frozenset(
     {
         "updraft.exe", "updraftworker.exe", "claude.exe",
         "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe",
-        "systemsettings.exe", "control.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
+        "systemsettings.exe", "sechealthui.exe", "control.exe", "regedit.exe", "mmc.exe", "taskmgr.exe",
+        "applicationframehost.exe",  # a UWP frame is named by the app inside it; this name never gets through
         "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "mintty.exe",
     }
 )  # fmt: skip
@@ -75,6 +76,10 @@ def _libs() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
     ]  # fmt: skip
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-findwindowexw (Windows 2000+; searches
+    # direct children only; NULL when there is no further match)
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowExW.restype = wintypes.HWND
     return user32, kernel32
 
 
@@ -94,8 +99,15 @@ def process_name(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
-def window_pid(hwnd: int) -> int | None:
-    """The process that owns ``hwnd``, or None if there is no such window any more."""
+# UWP apps (Calculator, Settings, Photos...) do not own their top-level window: it is a frame window owned by
+# ApplicationFrameHost.exe, one process shared by all of them. The app itself owns a child window of class
+# Windows.UI.Core.CoreWindow inside that frame. So the frame's own process says nothing about which app it is.
+FRAME_HOST = "applicationframehost.exe"
+CORE_WINDOW = "Windows.UI.Core.CoreWindow"
+
+
+def _owner_pid(hwnd: int) -> int | None:
+    """The process that created ``hwnd`` itself, or None if there is no such window any more."""
     user32, _kernel32 = _libs()
     pid = wintypes.DWORD(0)
     if not user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid)):
@@ -103,17 +115,55 @@ def window_pid(hwnd: int) -> int | None:
     return int(pid.value) or None
 
 
-def foreground_window() -> TargetWindow | None:
+def _core_windows(hwnd: int) -> list[int]:
+    """The direct children of ``hwnd`` whose class is CoreWindow."""
     user32, _kernel32 = _libs()
-    hwnd = user32.GetForegroundWindow()
+    found: list[int] = []
+    child = None
+    while len(found) < 16:  # a frame holds one; the cap only stops a pathological loop
+        child = user32.FindWindowExW(wintypes.HWND(hwnd), child, CORE_WINDOW, None)
+        if not child:
+            break
+        found.append(int(child))
+    return found
+
+
+def window_pid(hwnd: int) -> int | None:
+    """The process of the app ``hwnd`` shows: its owner, or for a UWP frame the app inside it. None if the
+    window is gone or, for a frame, if exactly one app inside it cannot be found (a minimised or suspended
+    UWP app takes its CoreWindow out of the frame). None is never allowed and never matches a target."""
+    pid = _owner_pid(hwnd)
+    if pid is None or process_name(pid).lower() != FRAME_HOST:
+        return pid
+    inside = {_owner_pid(core) for core in _core_windows(hwnd)} - {None, pid}
+    return inside.pop() if len(inside) == 1 else None
+
+
+def _foreground_hwnd() -> int:
+    user32, _kernel32 = _libs()
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def _window_title(hwnd: int) -> str:
+    user32, _kernel32 = _libs()
+    title = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
+    return title.value
+
+
+def foreground_window() -> TargetWindow | None:
+    """The window in front, named by the app it shows (see ``window_pid``). A UWP frame whose app cannot be
+    told comes back with no process name, which ``allowed`` always refuses."""
+    hwnd = _foreground_hwnd()
     if not hwnd:
         return None
-    pid = wintypes.DWORD(0)
-    if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+    owner = _owner_pid(hwnd)
+    if owner is None:
         return None
-    title = ctypes.create_unicode_buffer(512)
-    user32.GetWindowTextW(hwnd, title, len(title))
-    return TargetWindow(int(hwnd), int(pid.value), title.value, process_name(int(pid.value)))
+    pid = window_pid(hwnd)
+    if pid is None:
+        return TargetWindow(hwnd, owner, _window_title(hwnd), "")
+    return TargetWindow(hwnd, pid, _window_title(hwnd), process_name(pid))
 
 
 def bring_to_front(hwnd: int) -> bool:
