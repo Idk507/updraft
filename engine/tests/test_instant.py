@@ -12,7 +12,7 @@ from updraft.server import Session
 class NoModel:
     """Fails the test if anything asks the model."""
 
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
+    async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         raise AssertionError("the model was called")
 
 
@@ -20,7 +20,7 @@ class Model:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
+    async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         self.calls += 1
         return '{"say":"the model answered","kind":"done"}'
 
@@ -193,7 +193,7 @@ def test_every_app_the_planner_lists_is_instant() -> None:
 
 
 class Clicks(Model):
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
+    async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         self.calls += 1
         return '{"say":"clicking","kind":"click","target":"e2"}'
 

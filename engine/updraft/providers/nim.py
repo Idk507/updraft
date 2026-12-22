@@ -12,11 +12,26 @@ from typing import Any
 
 import httpx
 
-SLOW_FOR_S = 300.0  # how long a model that timed out is tried last
+SLOW_FOR_S = 300.0  # how long a model that timed out or had a server error is tried last
+BUSY_FOR_S = 60.0  # the same for a rate limit (429), which clears sooner
 
 
 class ProviderError(RuntimeError):
     """No configured model answered. The message is safe to show: it never contains the key or the prompt."""
+
+
+BAD_KEY = "NVIDIA did not accept your API key. Open Settings from the Updraft icon in the tray to fix it."
+
+
+class Answer(str):
+    """A model's text, remembering which model wrote it."""
+
+    model: str
+
+    def __new__(cls, text: str, model: str) -> Answer:
+        answer = super().__new__(cls, text)
+        answer.model = model
+        return answer
 
 
 @dataclass(frozen=True)
@@ -53,18 +68,22 @@ class NimClient:
             raise ProviderError(f"the environment variable {lane.api_key_env} is not set")
         self._headers = {"Authorization": f"Bearer {key}"}
         self._client = client or httpx.AsyncClient()
-        self._slow_until: dict[str, float] = {}  # models that timed out, and until when they go last
+        self._slow_until: dict[str, float] = {}  # failing models, and until when they go last
 
     def _order(self) -> list[str]:
-        """The lane's models, those that recently timed out last: waiting for them again on every step made
+        """The lane's models, those that recently failed last: waiting for them again on every step made
         a whole task take minutes."""
         now = time.monotonic()
         return sorted(self._lane.models, key=lambda model: self._slow_until.get(model, 0.0) > now)
 
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
-        """Text of the first answer from the first model in the lane that responds."""
+    async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
+        """Text of the first answer from the first model in the lane that responds.
+
+        ``skip`` names a model not to ask, unless it is the only one."""
         failures: list[str] = []
-        for model in self._order():
+        forbidden = False
+        order = self._order()
+        for model in [m for m in order if m != skip] or order:
             try:
                 response = await self._client.post(
                     f"{self._lane.base_url}/chat/completions",
@@ -79,26 +98,38 @@ class NimClient:
                 )
             except httpx.HTTPError as exc:
                 if isinstance(exc, httpx.TimeoutException):
-                    self._slow_until[model] = time.monotonic() + SLOW_FOR_S
+                    self._cool(model, SLOW_FOR_S)
                 failures.append(f"{model}: {type(exc).__name__}")
                 continue
-            if response.status_code in (401, 403):  # every model uses the same key: no point trying the next
-                raise ProviderError(
-                    "NVIDIA did not accept your API key. "
-                    "Open Settings from the Updraft icon in the tray to fix it."
-                )
+            if response.status_code == 401:  # every model uses the same key: no point trying the next
+                raise ProviderError(BAD_KEY)
             if response.status_code != 200:
+                forbidden = forbidden or response.status_code == 403  # may be this model only
+                if response.status_code == 429:
+                    self._cool(model, BUSY_FOR_S)
+                elif response.status_code >= 500:
+                    self._cool(model, SLOW_FOR_S)
                 failures.append(f"{model}: HTTP {response.status_code}")
                 continue
             try:
-                content = response.json()["choices"][0]["message"]["content"]
-            except (ValueError, KeyError, IndexError, TypeError):
+                choice = response.json()["choices"][0]
+                content = choice["message"]["content"]
+                cut_off = choice.get("finish_reason") == "length"
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                 failures.append(f"{model}: unreadable response")
                 continue
+            if cut_off:
+                failures.append(f"{model}: answer cut off")
+                continue
             if content:
-                return str(content)
+                return Answer(str(content), model)
             failures.append(f"{model}: empty answer")
+        if forbidden:
+            raise ProviderError(BAD_KEY)
         raise ProviderError("no model answered (" + "; ".join(failures) + ")")
+
+    def _cool(self, model: str, seconds: float) -> None:
+        self._slow_until[model] = time.monotonic() + seconds
 
     async def aclose(self) -> None:
         await self._client.aclose()

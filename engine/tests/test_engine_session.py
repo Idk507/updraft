@@ -24,7 +24,7 @@ class Scripted:
         self.answers = list(answers)
         self.gate = gate
 
-    async def complete(self, messages: list[dict[str, Any]]) -> str:
+    async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         if self.gate is not None:
             await self.gate.wait()
         return self.answers.pop(0)

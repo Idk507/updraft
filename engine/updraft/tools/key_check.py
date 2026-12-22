@@ -26,6 +26,7 @@ def check(config: Path, client: httpx.Client) -> int:
     if not key:
         return REJECTED
     answer = OFFLINE
+    forbidden = False
     for model in lane.models:
         try:
             response = client.post(
@@ -38,10 +39,11 @@ def check(config: Path, client: httpx.Client) -> int:
             continue
         if response.status_code in (200, 429):  # 429: the key is fine, it is just being rate limited
             return OK
-        if response.status_code in (401, 403):
+        if response.status_code == 401:
             return REJECTED
+        forbidden = forbidden or response.status_code == 403  # may be this model only: try the next
         answer = UNSURE  # this model is unavailable or the service is unwell: try the next one
-    return answer
+    return REJECTED if forbidden else answer
 
 
 def main(argv: list[str] | None = None) -> int:

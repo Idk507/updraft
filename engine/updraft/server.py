@@ -141,6 +141,16 @@ class Session:
         await self._send(p.State(state="Done", task=self.task))
 
     async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
+        try:
+            await self._plan_step(snapshot, generation)
+        except Exception as exc:  # or the task would hang with nothing said
+            # The type only: the message can quote the model or the screen.
+            print(f"planning failed: {type(exc).__name__}", file=sys.stderr)
+            if generation == self._generation:
+                self._pending, self._quick, self._reply = {}, None, None
+                await self._finish("Something went wrong on my side, so I stopped this task.")
+
+    async def _plan_step(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         task = self.task or ""
         if self._reply is not None:
             await self._finish(self._reply.outcome(snapshot))

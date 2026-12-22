@@ -40,7 +40,7 @@ def session_with(speech: Any, answers: list[str]) -> tuple[Session, list[p.messa
     sent: list[p.messages.Body] = []
 
     class Model:
-        async def complete(self, messages: list[dict[str, Any]]) -> str:
+        async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
             return answers.pop(0)
 
     async def send(body: p.messages.Body) -> None:
