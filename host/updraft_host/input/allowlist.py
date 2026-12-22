@@ -32,6 +32,17 @@ NEVER = frozenset(
 )  # fmt: skip
 
 
+# explorer.exe also draws the taskbar, the tray pop-ups, the desktop and the task switcher. One of these
+# coming to the front is not a switch to another app. Folder windows (CabinetWClass) are not listed.
+SHELL_CLASSES = frozenset(
+    {
+        "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland", "TaskListThumbnailWnd", "Progman", "WorkerW",
+        "XamlExplorerHostIslandWindow", "MultitaskingViewFrame",
+    }
+)  # fmt: skip
+
+
 @dataclass(frozen=True)
 class TargetWindow:
     hwnd: int
@@ -71,6 +82,10 @@ def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     return "*" in entries or process in entries
 
 
+def is_shell_window(window: TargetWindow) -> bool:
+    return window.process.lower() == "explorer.exe" and window_class(window.hwnd) in SHELL_CLASSES
+
+
 @functools.cache
 def _libs() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -79,6 +94,9 @@ def _libs() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    # https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getclassnamew (returns 0 on failure)
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -161,6 +179,14 @@ def _window_title(hwnd: int) -> str:
     title = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
     return title.value
+
+
+def window_class(hwnd: int) -> str:
+    """The window class of ``hwnd``, or "" if there is no such window any more."""
+    user32, _kernel32 = _libs()
+    name = ctypes.create_unicode_buffer(257)  # class names are at most 256 characters
+    user32.GetClassNameW(wintypes.HWND(hwnd), name, len(name))
+    return name.value
 
 
 def foreground_window() -> TargetWindow | None:

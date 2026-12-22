@@ -306,10 +306,16 @@ def test_inv2_the_final_move_is_checked_for_a_pause_too() -> None:
     assert buttons(w) == 0
 
 
-def test_inv10_a_line_break_after_typing_began_is_unfinished_not_failed() -> None:
+def test_inv10_a_precondition_failing_after_typing_began_is_unfinished_not_failed() -> None:
     w = World()
-    with pytest.raises(Unfinished, match="line break"):
-        w.executor().run(cmd("type", text="a\nb"), EDIT)
+
+    def cut_off(n: int) -> None:
+        if n == 3:
+            raise Precondition("cut off")
+
+    w.after_send = cut_off
+    with pytest.raises(Unfinished, match="cut off"):
+        w.executor().run(cmd("type", text="ab"), EDIT)
     assert len(w.sent) == 3  # move, click, "a"
 
 
@@ -325,3 +331,60 @@ def test_inv10_the_executor_says_whether_any_input_went_out(change: dict[str, An
     with pytest.raises(DispatchRefused):
         hands.run(cmd("type", text="abc"), EDIT)
     assert hands.sent_input is sent
+
+
+FILLED = EDIT.model_copy(update={"value": "old"})
+
+
+def _key_downs(batch: list[si.INPUT]) -> list[int]:
+    return [e.ki.wVk for e in batch if e.type == 1 and not e.ki.dwFlags & si.KEY_UP]
+
+
+@pytest.mark.parametrize(("kind", "keys"), [("Edit", [0x23]), ("Document", [0x11, 0x23])])
+def test_typing_without_clear_goes_after_the_text_that_is_there(kind: str, keys: list[int]) -> None:
+    w = World()
+    w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
+    assert _key_downs(w.sent[2]) == keys  # after the move and the click, before the first character
+    assert len(w.sent) == 5
+    assert all(e.ki.dwExtraInfo == 0x55504452 for batch in w.sent[2:] for e in batch)
+
+
+def test_typing_into_an_empty_box_presses_no_extra_key() -> None:
+    w = World()
+    w.executor().run(cmd("type", text="hi"), EDIT)
+    assert len(w.sent) == 4
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize(
+    ("change", "value"), [("paused", True), ("foreground", 999)], ids=["paused", "focus-stolen"]
+)
+def test_inv2_the_key_that_moves_the_caret_is_checked_first(change: str, value: object) -> None:
+    w = World()
+    w.after_send = lambda n: setattr(w, change, value) if n == 2 else None
+    with pytest.raises(DispatchRefused):
+        w.executor().run(cmd("type", text="hi"), FILLED)
+    assert len(w.sent) == 2  # move, click
+
+
+@pytest.mark.parametrize("text", ["ab\nc", "ab\tc", "ab\rc", "ab\x00", "ab\ud800"])
+def test_text_that_cannot_be_typed_is_refused_before_the_click(text: str) -> None:
+    w = World()
+    hands = w.executor()
+    with pytest.raises(Precondition) as raised:
+        hands.run(cmd("type", text=text), EDIT)
+    assert not isinstance(raised.value, Unfinished)
+    assert w.sent == [] and hands.sent_input is False
+
+
+def test_line_breaks_are_still_typed_into_a_document() -> None:
+    w = World()
+    w.executor().run(cmd("type", text="a\r\nb"), EDIT.model_copy(update={"type": "Document"}))
+    assert _key_downs(w.sent[3]) == [0x0D]
+
+
+@pytest.mark.parametrize("kind", ["ComboBox", "Spinner"])
+def test_typing_never_presses_end_in_a_list_or_spinner(kind: str) -> None:
+    w = World()
+    w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
+    assert len(w.sent) == 4  # move, click, "h", "i"

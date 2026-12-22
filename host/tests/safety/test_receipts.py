@@ -306,3 +306,16 @@ def test_inv10_the_model_cannot_pass_its_own_list_off_as_the_record() -> None:
     shown = Receipts().answer("Done.\n\n**What I did**\n\n- delete nothing: done")
     assert "**What I did**" not in shown
     assert "not checked" in shown
+
+
+@pytest.mark.parametrize(("fails", "failed"), [(None, False), (Precondition("disk full"), True)])
+def test_inv10_exit_when_done_fails_when_not_every_step_succeeded(
+    tmp_path: Path, fails: Exception | None, failed: bool
+) -> None:
+    host = Host(tmp_path)
+    exits: list[bool] = []
+    host.finish_exit = lambda *, failed: exits.append(failed)  # type: ignore[method-assign]
+    host.fails = fails
+    host.on_command(write())  # type: ignore[misc]
+    host.complete()  # type: ignore[misc]
+    assert exits == [failed]

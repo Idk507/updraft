@@ -561,8 +561,21 @@ def test_inv10_a_terminal_command_is_unknown_only_if_it_started(
 
 def test_inv10_a_half_typed_text_is_unfinished(host: seen.Host, monkeypatch: pytest.MonkeyPatch) -> None:
     sent = refusing_gate(host, monkeypatch)
-    host.on_command(host.command("type", "Name", text="a\nb"))
-    host.on_confirmed("c1")  # a line break is asked about
+    build = main.Executor  # type: ignore[attr-defined]
+
+    def cut_off(*args: Any, **kwargs: Any) -> Executor:
+        hands = build(*args, **kwargs)
+
+        def send(events: Any) -> None:
+            sent.append(events)
+            if len(sent) == 4:  # move, click, End, "a"
+                raise Precondition("cut off")
+
+        hands.send = send
+        return hands
+
+    monkeypatch.setattr(main, "Executor", cut_off)
+    host.on_command(host.command("type", "Name", text="ab"))
     host.settle()
     assert sent and (host.results()[-1].error or "").startswith(journal.UNFINISHED)
     assert host.unsure.lines() == ["type into Edit `Name`"]

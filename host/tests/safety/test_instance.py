@@ -5,10 +5,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest
 from PySide6.QtWidgets import QApplication
+from updraft_host import __main__ as main
 from updraft_host.instance import SingleInstance
 
 LATER_COPY = """
@@ -45,3 +48,17 @@ def test_a_second_updraft_is_refused_and_can_ask_for_the_bar_or_settings(tmp_pat
     again = SingleInstance(tmp_path, name)
     assert again.acquire()
     again.release()
+
+
+@pytest.mark.parametrize(("argv", "code"), [(["--task", "write a note"], 1), ([], 0)])
+def test_a_task_given_to_a_second_updraft_is_reported_as_not_started(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str], code: int
+) -> None:
+    asked: list[bool] = []
+    running = SimpleNamespace(acquire=lambda: False, ask=lambda *, settings: asked.append(settings))
+    monkeypatch.setattr(main, "SingleInstance", lambda: running)
+    monkeypatch.setattr(main, "QApplication", lambda _: SimpleNamespace(setQuitOnLastWindowClosed=bool))
+    monkeypatch.setattr("updraft_host.keys.take_from_environment", lambda: None)
+    assert main.main(argv) == code
+    assert asked == [False]
+    assert ("task was not started" in capsys.readouterr().err) is bool(argv)

@@ -293,7 +293,9 @@ class Controller(QObject):
         if self.running:
             return
         window = allowlist.foreground_window()
-        if window is not None and window.pid != os.getpid() and allowlist.allowed(window, self.apps):
+        if window is None or window.pid == os.getpid() or allowlist.is_shell_window(window):
+            return
+        if allowlist.allowed(window, self.apps):
             self.target = window
 
     # ---- a task -------------------------------------------------------------------------------------
@@ -734,7 +736,7 @@ class Controller(QObject):
         self.shell.bar.set_answer(self.receipts.answer(self.last_say))
         self.message("Finished, but not every step succeeded." if troubled else "Done.")
         print(f"updraft: {self.last_say}", flush=True)
-        self.finish_exit(failed=False)
+        self.finish_exit(failed=troubled)
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
         was_running = self.running
@@ -867,6 +869,9 @@ def main(argv: list[str] | None = None) -> int:
     instance = SingleInstance()
     if not instance.acquire():
         instance.ask(settings=args.settings)
+        if args.task:
+            print("Updraft is already running, so the task was not started.", file=sys.stderr)
+            return 1
         return 0
     if not keys.current()[0]:  # first run
         SettingsDialog().exec()

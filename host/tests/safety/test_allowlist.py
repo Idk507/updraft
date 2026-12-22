@@ -224,3 +224,47 @@ def test_apps_near_the_new_names_are_still_allowed(process: str) -> None:
 def test_inv4_versioned_interpreters_are_never_allowed(process: str) -> None:
     window = TargetWindow(hwnd=1, pid=2, title="Prompt", process=process)
     assert not allowed(window, {"*", process})
+
+
+def _track(monkeypatch: pytest.MonkeyPatch, window_class: str, process: str) -> object:
+    """``Controller.track`` with ``window_class`` in front of an already chosen target; returns the target."""
+    from types import SimpleNamespace
+
+    from updraft_host.__main__ import Controller
+
+    before = TargetWindow(1, 10, "Untitled - Notepad", "notepad.exe")
+    front = TargetWindow(2, 20, "", process)
+    monkeypatch.setattr(allowlist, "foreground_window", lambda: front)
+    monkeypatch.setattr(allowlist, "window_class", lambda hwnd: window_class, raising=False)
+    host = SimpleNamespace(running=False, apps=DEFAULT_APPS, target=before)
+    Controller.track(host)  # type: ignore[arg-type]
+    return "kept" if host.target == before else host.target.process
+
+
+@pytest.mark.parametrize(
+    "window_class",
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Progman",
+        "WorkerW",
+        "TaskListThumbnailWnd",
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+    ],
+)
+def test_the_taskbar_tray_and_desktop_do_not_replace_the_target_app(
+    monkeypatch: pytest.MonkeyPatch, window_class: str
+) -> None:
+    assert _track(monkeypatch, window_class, "Explorer.EXE") == "kept"
+
+
+@pytest.mark.parametrize(
+    ("window_class", "process"), [("CabinetWClass", "explorer.exe"), ("WorkerW", "other.exe")]
+)
+def test_a_folder_window_or_another_app_still_becomes_the_target(
+    monkeypatch: pytest.MonkeyPatch, window_class: str, process: str
+) -> None:
+    assert _track(monkeypatch, window_class, process) == process

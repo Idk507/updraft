@@ -114,9 +114,11 @@ class Executor:
             amount = int(args.get("amount", -3))
             self._pointer(point, lambda d: [si.mouse(si.WHEEL, *point, d, amount * si.WHEEL_DELTA)])
         elif kind == "type":
+            text = str(args.get("text", "")).replace("\r\n", "\n")
+            _check_typable(text, element)  # before the click, so nothing is left half-typed
             self._click(point, times=1)
             self.sleep(0.2)
-            self._type(str(args.get("text", "")), clear=bool(args.get("clear")), element=element)
+            self._type(text, clear=bool(args.get("clear")), element=element)
         else:
             raise Precondition(f"nothing to execute for {kind!r}")
 
@@ -201,16 +203,15 @@ class Executor:
             self._send_keys(combo_events("ctrl+a"))
             self._check_key()
             self._send_keys(combo_events("backspace"))
-        for char in text.replace("\r\n", "\n"):
+        # The click may have put the caret mid-text. Text fields only: End changes a list or spinner value.
+        elif element.value and element.type in ("Edit", "Document"):
+            self._check_key()
+            self._send_keys(combo_events("ctrl+end" if element.type == "Document" else "end"))
+        for char in text:
             self._check_key()
             self._check_password()
             if char == "\n":
-                # In a single-line field Enter usually submits the form, which nobody approved.
-                if element.type != "Document":
-                    raise Precondition("the text has a line break and this is a single-line field")
                 self._send_keys(combo_events("enter"))
-            elif ord(char) < 0x20:
-                raise Precondition("the text contains a control character")
             else:
                 units = char.encode("utf-16-le")
                 events: list[si.INPUT] = []
@@ -219,6 +220,18 @@ class Executor:
                     events += [si.unicode_char(unit), si.unicode_char(unit, up=True)]
                 self._emit(events)
             self.sleep(self.char_delay)
+
+
+def _check_typable(text: str, element: Element) -> None:
+    for char in text:
+        if char == "\n":
+            # In a single-line field Enter usually submits the form, which nobody approved.
+            if element.type != "Document":
+                raise Precondition("the text has a line break and this is a single-line field")
+        elif ord(char) < 0x20:
+            raise Precondition("the text contains a control character")
+        elif 0xD800 <= ord(char) <= 0xDFFF:
+            raise Precondition("the text contains half of a character")
 
 
 def _centre(element: Element) -> tuple[int, int]:
