@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from updraft.safety.gate import review
-from updraft_protocol import Command, Element, UiaSnapshot, WindowInfo
+from updraft_protocol import Command, Element, UiaSnapshot, WindowInfo, rules
 
 
 def snap(*elements: Element) -> UiaSnapshot:
@@ -429,3 +429,30 @@ def test_inv5_moving_a_whole_user_folder_needs_review(line: str) -> None:
 )
 def test_moving_something_inside_or_into_a_user_folder_runs_without_asking(line: str) -> None:
     assert _tool("shell", command=line) == "allow"
+
+
+@pytest.mark.parametrize("line", ["Get-ChildItem", "dir reports", "ls -Recurse", "Get-ChildItem -Name"])
+def test_inv7_listing_the_work_folder_does_not_taint(line: str) -> None:
+    assert not rules.taints("shell", {"command": line})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Get-Content a.txt",
+        "type a.txt",
+        "Get-ChildItem Env:",
+        "Get-ChildItem ~/Downloads",
+        "Get-ChildItem C:\\Users",
+        "Get-ChildItem ..\\other",
+        "dir \\\\server\\share",
+        "Get-ChildItem | Get-Content",
+        "Get-ChildItem; type a.txt",
+        "Get-ChildItem\ntype a.txt",
+        "ls -Recurse -FollowSymlink",
+        "ls -fol",
+        "l\u017f",
+    ],
+)
+def test_inv7_anything_more_than_a_work_folder_listing_still_taints(line: str) -> None:
+    assert rules.taints("shell", {"command": line})

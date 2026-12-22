@@ -300,13 +300,24 @@ def user_folder_path(path: str) -> bool:
     )
 
 
+# A listing of the work folder: names, sizes and dates, no file contents. A link already inside it can lead
+# the listing outside, which text alone cannot show; -FollowSymlink still taints. The owner decided
+# (2026-12-22) that names alone do not count as outside text. No colon, so never Env: or another drive.
+_LISTING = re.compile(
+    r"(?:Get-ChildItem|dir|ls)(?:[ ]+(?!-fol)[A-Za-z0-9_.-][A-Za-z0-9_.\\/-]*)*",
+    re.IGNORECASE | re.ASCII,  # ASCII: no lookalike letters
+)
+
+
 def taints(kind: str, args: dict[str, object]) -> bool:
-    """True if the result of this command is text from outside that the planner will read (INV-7). The few
-    docker commands that print only names and progress do not count, so a task can pull several images."""
+    """True if the result of this command is text from outside that the planner will read (INV-7). A plain
+    listing of the work folder and the few docker commands that print only names and progress do not count."""
     if kind in {"browse", "system_info"}:
         return True
     if kind == "shell":
         line = str(args.get("command", "")).strip()
+        if _LISTING.fullmatch(line) and ".." not in line:
+            return False
         if not DOCKER_QUIET.fullmatch(line):
             return True
         # An image from another registry can print what its owner likes: only Docker Hub names stay quiet.

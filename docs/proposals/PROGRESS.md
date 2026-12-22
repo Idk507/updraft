@@ -22,6 +22,7 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-22: the owner decided a plain listing of the work folder no longer marks a task as read-outside-text.
 - 2026-12-22: scope controls S3 and S4 built and review fixes made; Store apps judged by the app inside the frame
   (Settings was not blocked before); offline R3 parts, not wired in; ADR 0014 and 0015 proposed. None tried live.
 - 2026-12-22: R5, first half: instant commands (`engine/updraft/instant.py`: "open/launch <known app>",
