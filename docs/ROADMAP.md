@@ -3,6 +3,14 @@
 Part-time estimate (10-12 h/week). A phase starts only when the previous gate passes. Measure gates
 with `/gate-check`; record results in `docs/STATUS.md`.
 
+## Next up: voice access
+
+A working typed-command build exists (Drive mode on allowlisted apps, 2026-12-16). Once the owner has evaluated it,
+the next development phase is **voice access**, pulled forward from phases 4 and 5 below. Spec and milestones:
+`docs/specs/voice.md`; decision: ADR 0007; research: `docs/research/voice.md`.
+**Gate:** a spoken command completes on the fixture app; video and background speech start nothing; spoken input
+never resumes the agent or approves a review; median key-release-to-first-action measured and published.
+
 ## Alpha (weeks 1-14)
 
 | Phase | Weeks | Scope | Gate |

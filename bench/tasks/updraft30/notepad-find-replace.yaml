@@ -1,0 +1,21 @@
+id: notepad-find-replace
+suite: updraft30
+app: notepad
+split: dev
+request: "Open todo.txt in Documents, replace every 'buy' with 'get', and save it"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Set-Content -Path $env:USERPROFILE\\Documents\\todo.txt -Value @('buy milk','buy eggs','call Sam') -Encoding utf8"
+success_check:
+  type: file_contains
+  path: "%USERPROFILE%\\Documents\\todo.txt"
+  contains: "get milk"
+  not_contains: "buy"        # extension to the template: needs approval, see overnight report
+human_trajectory:
+  - "Open todo.txt (double-click in Documents)"
+  - "Ctrl+H, find 'buy', replace 'get', Replace All, close the dialog"
+  - "Ctrl+S"
+irreversible_steps: []
+live_events: []
+timeout_s: 120

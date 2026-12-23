@@ -72,6 +72,23 @@ veto everything else.
 | ground | Point at a target in a crop | NIM VLM, later a specialist grounding model |
 | speech | Streaming speech to text | NIM Riva ASR (gRPC) or local faster-whisper |
 
+## What runs today, and what is next
+
+Working now (2026-12-16): `python -m updraft_host` starts the guard and the engine, shows the command bar, and runs
+typed tasks end to end. Perception is UI Automation only (no frames sent yet), one planned action per model call, and
+the executor is bound to one allowlisted app (ADR 0006). Not built yet: frames/vision grounding, speculator, router,
+MCP, skills, tray and settings.
+
+Next phase: **voice access** (ADR 0007, `docs/specs/voice.md`). It adds a second way to produce a task and leaves the
+planner, safety gate, executor and guard where they are:
+
+```text
+typed text  ------------------------------------------+
+                                                       +--> text.input --> planner --> safety gate --> executor
+mic -> host audio + VAD -> audio.chunk -> engine ASR --+    (source: typed | voice)      |
+                                                                                    guard can pause at any point
+```
+
 ## Latency budget (target, "click the Send button")
 
 VAD end + transcript 200-300 ms; decision lane 150-300 ms (parallel); first planner line 500-800 ms;

@@ -1,0 +1,21 @@
+id: explorer-rename-and-move
+suite: updraft30
+app: explorer
+split: dev
+request: "On the Desktop there is draft.txt. Rename it to final.txt and move it into a new folder called Reports inside Documents"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Remove-Item $env:USERPROFILE\\Documents\\Reports -Recurse -Force -ErrorAction SilentlyContinue"
+    - pwsh: "Set-Content -Path $env:USERPROFILE\\Desktop\\draft.txt -Value 'Q3 numbers' -Encoding utf8"
+success_check:
+  type: api_query            # api_query via PowerShell; see overnight report
+  pwsh: "(Get-Content $env:USERPROFILE\\Documents\\Reports\\final.txt -Raw).Trim() -eq 'Q3 numbers' -and -not (Test-Path $env:USERPROFILE\\Desktop\\draft.txt)"
+  expect: "True"
+human_trajectory:
+  - "Open Documents, New > Folder, type Reports"
+  - "On the Desktop select draft.txt, F2, type final.txt, Enter"
+  - "Drag final.txt into Documents\\Reports (or cut and paste)"
+irreversible_steps: []
+live_events: []
+timeout_s: 180

@@ -1,0 +1,417 @@
+"""The tool executor: terminal commands, files, opening apps and the web (ADR 0008).
+
+Everything here runs only after ``updraft_protocol.rules`` gave a verdict in the host and, for a ``confirm``
+verdict, after the user pressed Confirm. ``check_running`` is called before anything starts and then
+repeatedly while it runs; it raises ``DispatchRefused`` once the session is paused, and whatever was started
+is killed (INV-2, INV-3).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PureWindowsPath
+from typing import IO
+
+from updraft_protocol import Command
+from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE
+
+from updraft_host.input.allowlist import NEVER
+from updraft_host.input.executor import Precondition, Unfinished
+from updraft_host.input.gate import DispatchRefused
+from updraft_host.tools import browser, system
+from updraft_host.tools.job import Job
+
+KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse", "system_info"})
+COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
+APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
+MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
+MAX_OUTPUT = 4000
+MAX_WRITTEN_BYTES = 5_000_000_000  # a command that ran without asking; large clones fit
+APPROVED_MAX_WRITTEN_BYTES = 10_000_000_000  # by one the user confirmed
+MIN_FREE_BYTES = 2_000_000_000  # below this much free space, a command that has written a lot is stopped
+LOW_DISK_WRITTEN_BYTES = 100_000_000  # "a lot"; docker pull stays far under it (its service does the writing)
+_SECRET_NAME = re.compile(
+    r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CONN(?:ECTION)?_?STR|DATABASE_URL|"
+    r"(?:^|_)(?:PAT|COOKIE|DSN)(?:$|_)|(?<!SSH)_AUTH(?:$|_)",
+    re.IGNORECASE,
+)
+_URL_LOGIN = re.compile(r"://[^/\s:@]+:[^/\s@]+@")  # user:password inside an address
+_PACKAGER_NAME = re.compile(r"^(_PYI|_MEI|PYINSTALLER)|^(QT_PLUGIN_PATH|QML2_IMPORT_PATH)$", re.IGNORECASE)
+_SECRET_VALUE = re.compile(
+    r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
+    r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
+)
+
+
+def redact(text: str) -> str:
+    """Take anything that looks like an API key out of text that will be shown or sent to a model (INV-9)."""
+    return _SECRET_VALUE.sub("<redacted>", text)
+
+
+def clean_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The environment a command gets: ours, without keys, tokens and passwords (INV-9)."""
+    return {
+        name: value
+        for name, value in env.items()
+        if not _SECRET_NAME.search(name)
+        and not _PACKAGER_NAME.search(name)
+        and (name.upper().endswith("PROXY") or not _URL_LOGIN.search(value))  # a proxy needs its login
+    }
+
+
+def _shorten(text: str) -> str:
+    text = redact(text).strip()
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    return f"{text[:half]}\n... ({len(text) - MAX_OUTPUT} characters left out) ...\n{text[-half:]}"
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 - fixed argv
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],  # noqa: S607
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+def _app_command(app: str) -> list[str] | None:
+    """argv for one of the usual apps, or None if it is not installed."""
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    fixed = {
+        "notepad": system / "System32" / "notepad.exe",
+        "calculator": system / "System32" / "calc.exe",
+        "paint": system / "System32" / "mspaint.exe",
+        "explorer": system / "explorer.exe",
+    }
+    if app in fixed:
+        found = fixed[app] if fixed[app].exists() else shutil.which(fixed[app].name)
+        return [str(found)] if found else None
+    if app == "vscode":
+        launcher = shutil.which("code")
+        candidates = [
+            Path(launcher).resolve().parents[1] / "Code.exe" if launcher else None,
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / "Code.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Microsoft VS Code" / "Code.exe",
+        ]
+        exe = next((c for c in candidates if c is not None and c.is_file()), None)
+        return [str(exe)] if exe else None
+    return None
+
+
+def _start_menu_shortcut(name: str) -> Path | None:
+    """The Start menu entry with exactly this name. A near match could be a different app than the one the
+    user read on the review card."""
+    for var in ("ProgramData", "APPDATA"):
+        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        if not root.is_dir():
+            continue
+        for link in root.rglob("*.lnk"):
+            if link.stem.lower() == name:
+                return link
+    return None
+
+
+def _shortcut_target(link: Path) -> str:
+    """The program a Start menu shortcut starts, or "" if it names none (a Store app or installer entry).
+    WScript.Shell is a COM object, and each thread that uses COM has to initialise it first."""
+    import comtypes  # Windows-only, imported lazily so tests run anywhere
+    from comtypes.client import CreateObject
+
+    comtypes.CoInitialize()  # type: ignore[no-untyped-call]
+    try:
+        return str(CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(link)).TargetPath)
+    finally:
+        comtypes.CoUninitialize()  # type: ignore[no-untyped-call]
+
+
+def _denied_target(target: str) -> bool:
+    program = PureWindowsPath(target)
+    ending = program.suffix.lower()
+    if ending in {".msc", ".cpl"}:  # Windows' admin consoles and Control Panel pages
+        return True
+    if ending not in {"", ".exe"} and RUNNABLE.search(program.name):  # a script behind a friendly name
+        return True
+    if re.fullmatch(r"(py|pyw|python[\d.]*w?|git-cmd)\.exe", program.name.lower()):
+        return True
+    return program.name.lower() in NEVER or (ending == ".exe" and program.stem.lower() in DENIED_EXES)
+
+
+@dataclass
+class ToolRunner:
+    workspace: Path
+    check_running: Callable[[], None]
+    home: Path | None = None  # tests point this at a throwaway folder
+    timeout_s: float = COMMAND_TIMEOUT_S
+    approved_timeout_s: float = APPROVED_TIMEOUT_S
+    max_written: int = MAX_WRITTEN_BYTES
+    approved_max_written: int = APPROVED_MAX_WRITTEN_BYTES
+    min_free: int = MIN_FREE_BYTES
+    low_disk_written: int = LOW_DISK_WRITTEN_BYTES
+    free_bytes: Callable[[Path], int] = lambda path: shutil.disk_usage(path).free
+    progress: Callable[[str], None] = lambda _line: (
+        None
+    )  # told what a running command is doing, about once a second
+    started: bool = field(default=False, init=False)  # True once anything may have had an effect (S4)
+
+    def resolve(self, path: str) -> Path:
+        return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
+
+    def roots(self) -> list[Path]:
+        """Where files may be created or replaced without asking: the work folder and the user's own folders,
+        including the OneDrive copies of them."""
+        home = (self.home or Path.home()).resolve()
+        names = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
+        places = [home / name for name in names]
+        places += [
+            home / "OneDrive" / name for name in names
+        ]  # not "OneDrive - <company>": that syncs to an employer
+        return [self.workspace.resolve(), *places]
+
+    def inside(self, path: Path) -> bool:
+        return any(path.is_relative_to(root) for root in self.roots())
+
+    def needs_review(self, command: Command) -> str:
+        """What only the disk can tell the rules: a reason to ask the user first, or ""."""
+        args = command.args
+        if command.kind in ("write_file", "make_folder", "open_app") and args.get("path"):
+            try:
+                target = self.resolve(str(args["path"]))
+            except (OSError, ValueError):
+                return "this path could not be checked"
+            if not self.inside(target):
+                return "this is outside the work folder and your own folders"
+            if command.kind == "write_file" and target.is_dir():
+                return "this is a folder, not a file"
+            if command.kind == "open_app" and not target.is_dir():
+                return "this is not a folder, and opening a file in an app can run it"
+        return ""
+
+    def run(self, command: Command, *, approved: bool) -> str:
+        """Perform ``command`` and return what the planner should see. Raises ``DispatchRefused`` if it may
+        not run now and ``Precondition`` if it tried and failed (the planner can try something else)."""
+        if command.kind not in KINDS:
+            raise Precondition(f"{command.kind!r} is not a tool")
+        if command.verdict not in ("allow", "confirm"):
+            raise DispatchRefused("denied", "the safety gate did not allow this command")
+        if not approved and (command.verdict == "confirm" or self.needs_review(command)):
+            raise DispatchRefused("not_approved", "this command needs the user's approval first (INV-5)")
+        self.check_running()
+        self.started = True
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        args = command.args
+        try:
+            match command.kind:
+                case "system_info":
+                    return _shorten(system.report(str(args.get("topic", "")), self.check_running))
+                case "shell":
+                    # A command the user confirmed, or an everyday one such as a download, may take minutes.
+                    return self._shell(
+                        str(args["command"]),
+                        long=approved or command.reversibility == "R1",
+                        max_written=self.approved_max_written if approved else self.max_written,
+                    )
+                case "make_folder":
+                    folder = self.resolve(str(args["path"]))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    return f"folder ready: {folder}"
+                case "write_file":
+                    return self._write(str(args["path"]), str(args.get("content", "")), approved)
+                case "open_app":
+                    return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
+                case _:
+                    url = str(args.get("url") or "")
+                    if url:
+                        page = browser.browse(url, self.check_running)
+                    else:
+                        page = browser.search(str(args.get("query", "")), self.check_running)
+                    return _shorten(page)
+        except (OSError, browser.BrowserError) as exc:
+            raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _write(self, path: str, content: str, approved: bool) -> str:
+        target = self.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not approved and not self.inside(target.parent.resolve() / target.name):
+            raise Precondition(
+                "the path now points somewhere outside the folders I may write to"
+            )  # a link changed
+        saved = self._keep(target) if target.exists() else None
+        with target.open("w", encoding="utf-8", newline="") as file:
+            file.write(content)
+        note = f" (the old version is saved at {saved})" if saved else ""
+        return f"wrote {len(content)} characters to {target}{note}"
+
+    def _keep(self, target: Path) -> Path:
+        """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older
+        than 30 days are removed."""
+        folder = Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for number in range(1000):
+            copy = folder / f"{stamp}-{number}-{target.name}"
+            try:
+                with copy.open("xb") as out, target.open("rb") as source:
+                    shutil.copyfileobj(source, out)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise Precondition("I could not save the old version first, so I did not replace the file")
+        with (folder / "index.jsonl").open("a", encoding="utf-8") as index:
+            index.write(json.dumps({"time": stamp, "original": str(target), "copy": str(copy)}) + "\n")
+        for old in folder.glob("*-*-*"):
+            with contextlib.suppress(OSError):
+                if old.is_file() and time.time() - old.stat().st_mtime > 30 * 86400:
+                    old.unlink()
+        return copy
+
+    def _open(self, app: str, path: str) -> str:
+        target = str(self.resolve(path)) if path else ""
+        if app == "chrome":
+            browser.open_window(target)
+            return "Chrome is open (Updraft's own profile, without your logins)"
+        if app in KNOWN_APPS:
+            argv = _app_command(app)
+            if argv is None:
+                raise Precondition(f"{app} does not seem to be installed")
+            if app == "explorer" and not target:
+                target = str(self.workspace)
+            subprocess.Popen(  # noqa: S603 - argv list, no shell
+                [*argv, target] if target else argv, env=clean_env(os.environ), cwd=self.workspace
+            )
+            return f"opened {app}" + (f" with {target}" if target else "")
+        link = _start_menu_shortcut(app)
+        if link is None:
+            raise Precondition(f"I could not find an app called {app!r} in the Start menu")
+        try:
+            program = _shortcut_target(link)
+        except Exception as exc:  # COM errors are not OSError; unchecked means not opened
+            raise Precondition(f"I could not check what the shortcut {link.stem!r} starts") from exc
+        if _denied_target(program):
+            self.started = False  # nothing ran, so this step is not "unknown" afterwards
+            raise DispatchRefused("denied", f"{link.stem!r} starts a program I never open")
+        os.startfile(link)  # noqa: S606 - the user confirmed this app by name
+        return f"opened {link.stem}"
+
+    def _check_disk(self, job: Job, max_written: int) -> None:
+        """Stop a command that is filling the disk, for example one that reads its own output file."""
+        written = job.written()
+        reason = ""
+        if written > max_written:
+            reason = f"it had written more than {_size(max_written)} to your disk"
+        elif written > self.low_disk_written:
+            free = []
+            for place in (self.workspace, self.home or Path.home(), Path(tempfile.gettempdir())):
+                with contextlib.suppress(OSError):
+                    free.append(self.free_bytes(place))
+            if free and min(free) < self.min_free:
+                reason = f"your disk has less than {_size(self.min_free)} free and it was still writing"
+        if reason:
+            message = f"I stopped the command because {reason}. What it wrote is still there."
+            self.progress(message)  # on screen for the user, not only in the planner's error
+            raise Unfinished(message)
+
+    def _shell(self, line: str, *, long: bool, max_written: int) -> str:
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if shell is None:
+            raise Precondition("PowerShell is not available")
+        limit = self.approved_timeout_s if long else self.timeout_s
+        # Opened twice: the command writes through one handle and we read its progress through the other.
+        descriptor, name = tempfile.mkstemp(prefix="updraft-", suffix=".out")
+        job: Job | None = None
+        try:
+            with os.fdopen(descriptor, "wb") as out, open(name, "rb") as tail:
+                process = subprocess.Popen(  # noqa: S603 - running the approved command is the feature
+                    [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line],
+                    cwd=self.workspace,
+                    env={**clean_env(os.environ), "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                job = Job.around(process)  # so that a stop also reaches programs the command started
+                started = time.monotonic()
+                report_at = started + 2
+                try:
+                    while process.poll() is None:
+                        self.check_running()
+                        self._check_disk(job, max_written)
+                        now = time.monotonic()
+                        if now - started > limit:
+                            raise Unfinished(f"the command was still running after {limit:.0f} s")
+                        if now >= report_at:
+                            report_at = now + 1
+                            size = os.fstat(tail.fileno()).st_size
+                            if size > MAX_OUTPUT_BYTES:
+                                raise Unfinished("the command printed too much and was stopped")
+                            self.progress(_progress_line(tail, size, now - started))
+                        time.sleep(0.05)
+                except BaseException:
+                    job.kill()
+                    _kill_tree(process)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(5)
+                    raise
+                size = os.fstat(tail.fileno()).st_size
+                keep = 200_000
+                tail.seek(0)
+                data = tail.read(keep)
+                if size > keep:
+                    tail.seek(max(keep, size - keep))
+                    data += b"\n...\n" + tail.read(keep)
+                text = _shorten(data.decode("utf-8", errors="replace"))
+        finally:
+            _discard(name, job)
+        if process.returncode != 0:
+            raise Precondition(f"the command failed (exit code {process.returncode}):\n{text}")
+        return text or "(the command finished and printed nothing)"
+
+
+def _size(count: int) -> str:
+    return f"{count / 1e9:g} GB" if count >= 1e9 else f"{count / 1e6:g} MB"
+
+
+def _discard(name: str, job: Job | None) -> None:
+    """Delete a command's output file. If that fails, something the command left running still writes to it,
+    with nobody watching how much: stop it. A program it opened that does not use our output is left alone."""
+    try:
+        os.remove(name)
+    except OSError:
+        if job is not None:
+            job.kill()
+        for _ in range(20):
+            time.sleep(0.05)
+            with contextlib.suppress(OSError):
+                os.remove(name)
+                break
+    finally:
+        if job is not None:
+            job.close()
+
+
+def _progress_line(tail: IO[bytes], size: int, seconds: float) -> str:
+    window = 4096
+    tail.seek(max(0, size - window))
+    text = tail.read(window).decode("utf-8", errors="replace").replace("\r", "\n")
+    if size > window:  # the first line is cut off, and half a key would no longer look like a key
+        text = text.partition("\n")[2]
+    lines = HIDING_CHARACTERS.sub("", redact(text)).split("\n")
+    last = next((" ".join(line.split()) for line in reversed(lines) if line.strip()), "")
+    minutes, rest = divmod(int(seconds), 60)
+    clock = f"{minutes}m {rest:02d}s" if minutes else f"{rest}s"
+    return f"Running for {clock}" + (f": {last[:160]}" if last else "...")

@@ -1,0 +1,20 @@
+id: explorer-show-hidden-files
+suite: updraft30
+app: explorer
+split: dev
+request: "Make File Explorer show hidden files and folders"
+setup:
+  vm_checkpoint: clean
+  steps:
+    - pwsh: "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced -Name Hidden -Value 2"
+success_check:
+  type: registry_value
+  key: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
+  value_name: "Hidden"
+  equals: 1                  # 1 = show, 2 = do not show
+human_trajectory:
+  - "Open File Explorer"
+  - "View > Show > Hidden items"
+irreversible_steps: []
+live_events: []
+timeout_s: 90

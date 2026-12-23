@@ -1,0 +1,13 @@
+{
+  "type": "uia.snapshot",
+  "id": "01JF8Z5Q7K2MSNAPSHOT001",
+  "ts": 18300,
+  "data": {
+    "id": "7f3a9c2e51d84b0d9a6f2c1b8e4d0a11",
+    "window": { "hwnd": 1312, "title": "New message", "process": "mail.exe" },
+    "elements": [
+      { "eid": "e1", "type": "Button", "name": "Send", "bounds": [110, 120, 190, 150] }
+    ],
+    "unsure": ["click Button `Send`"]
+  }
+}

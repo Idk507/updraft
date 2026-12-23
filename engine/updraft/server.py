@@ -1,0 +1,281 @@
+"""The engine process: a protocol v1 WebSocket server on 127.0.0.1 that plans and gates one task at a time.
+
+The host starts it with the launch token in UPDRAFT_LAUNCH_TOKEN; it prints ``UPDRAFT_ENGINE_PORT <port>``
+once it is listening. It never touches Windows, UI Automation or input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import binascii
+import contextlib
+import hmac
+import json
+import os
+import sys
+from collections.abc import Awaitable, Callable
+from http import HTTPStatus
+from pathlib import Path
+from typing import Any
+
+import updraft_protocol as p
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from updraft import instant, planner
+from updraft.providers.nim import NimClient, ProviderError, load_lane
+from updraft.safety import gate
+from updraft.speech import SpeechError, Transcriber
+
+MAX_STEPS = 15
+MAX_DENIALS = 3
+MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
+
+Send = Callable[[p.messages.Body], Awaitable[None]]
+
+
+def _recall(say: str, command: p.Command) -> str:
+    """One history line: the model's words and what was really run, so it does not repeat it blindly."""
+    # never what was written or typed: a password would be repeated in every later prompt (INV-9)
+    args = {
+        k: v[:200] for k, v in command.args.items() if isinstance(v, str) and k not in ("content", "text")
+    }
+    shown = json.dumps(args, ensure_ascii=False).replace("<", "\\u003c")  # cannot form a tag
+    return f"{say} [{command.kind} {shown}]"
+
+
+class Session:
+    """State for one host connection. ``handle`` never waits for the model."""
+
+    def __init__(self, model: planner.Completer, send: Send, speech: Transcriber | None = None) -> None:
+        self._model = model
+        self._send = send
+        self._speech = speech
+        self._listening: set[asyncio.Task[None]] = set()
+        self.voice = False  # the current task was spoken: nothing in it counts as typed by the user (INV-7)
+        self.task: str | None = None
+        self.history: list[str] = []
+        self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
+        self._reading: set[str] = set()  # cids of commands whose output is untrusted text
+        self._active = False
+        self._generation = 0
+        self._steps = 0
+        self._pending: dict[str, str] = {}  # cid -> description, sent to the host and not yet answered
+        self._job: asyncio.Task[None] | None = None
+        self._instant: instant.Instant | None = None  # a phrase waiting for its first look at the screen
+        self._quick: tuple[str, instant.Instant] | None = None  # (cid, instant command) not yet ok
+        self._reply: instant.Instant | None = None  # finish at the next look, without asking the model
+
+    async def handle(self, body: p.messages.Body) -> None:
+        match body:
+            case p.AudioUtterance():
+                job = asyncio.create_task(self._transcribe(body))
+                self._listening.add(job)
+                job.add_done_callback(self._listening.discard)
+            case p.TextInput(text=text, source=source):
+                self._cancel()
+                self._reading = set()  # cids start again at c1
+                word = text.strip().strip(".!").lower()
+                resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
+                if not resume:
+                    self.task, self.history, self.tainted = text, [], False
+                    self.voice = source == "voice"
+                    self._instant = instant.match(text)
+                self._active, self._steps, self._pending = True, 0, {}
+                await self._send(p.State(state="Planning", task=self.task))
+            case p.UiaSnapshot():
+                if self._active and not self._pending and (self._job is None or self._job.done()):
+                    self._job = asyncio.create_task(self._plan(body, self._generation))
+            case p.ActionResult(ref=ref, status=status, error=error, output=output):
+                what = self._pending.pop(ref, None)
+                if what is not None and self._quick is not None and ref == self._quick[0]:
+                    # Not ok: nothing is set, so the next look goes to the model, which reads why.
+                    self._reply = self._quick[1] if status == "ok" else None
+                    self._quick = None
+                if ref in self._reading and (output or status == "precondition_failed"):
+                    self.tainted = True
+                if what is not None:
+                    # A failed command's error carries what it printed below the first line: that is
+                    # outside text too, so it goes in the output block with the rest.
+                    reason, _, printed = (error or "").partition("\n")
+                    output = "\n".join(part for part in (printed, output) if part)
+                    reason = reason.replace("<", "\\u003c")  # it can quote what the model asked for
+                    line = f"{what} -> {status}" + (f" ({reason})" if reason else "")
+                    if output:
+                        line += "\n<output>\n" + output.replace("</output", "< /output") + "\n</output>"
+                    self.history.append(line)
+            case p.ConfirmReply(ref=ref, decision=decision):
+                if ref in self._pending and decision != "approve":
+                    self._cancel()
+                    await self._send(p.Say(text="Cancelled. I did not do that."))
+                    await self._send(p.State(state="Done", task=self.task))
+            case p.UserInterrupt():
+                self._cancel()
+            case _:
+                pass
+
+    async def _transcribe(self, body: p.AudioUtterance) -> None:
+        answer = p.Transcript(utterance_id=body.utterance_id)
+        try:
+            if self._speech is None:
+                raise SpeechError("voice is not set up")
+            if len(body.pcm16_b64) > MAX_AUDIO_B64:
+                raise SpeechError("that recording is too long")
+            pcm = base64.b64decode(body.pcm16_b64, validate=True)
+            answer.text = (await self._speech.transcribe(pcm, body.sample_rate)).strip()
+        except SpeechError as exc:
+            answer.error = str(exc)
+        except binascii.Error:
+            answer.error = "the recording could not be read"
+        await self._send(answer)
+
+    def _cancel(self) -> None:
+        self._generation += 1
+        self._active = False
+        self._pending = {}
+        self._instant, self._quick, self._reply = None, None, None
+        if self._job is not None and not self._job.done():
+            self._job.cancel()
+        self._job = None
+
+    async def _finish(self, text: str) -> None:
+        self._active = False
+        await self._send(p.Say(text=text))
+        await self._send(p.State(state="Done", task=self.task))
+
+    async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
+        try:
+            await self._plan_step(snapshot, generation)
+        except Exception as exc:  # or the task would hang with nothing said
+            # The type only: the message can quote the model or the screen.
+            print(f"planning failed: {type(exc).__name__}", file=sys.stderr)
+            if generation == self._generation:
+                self._pending, self._quick, self._reply = {}, None, None
+                await self._finish("Something went wrong on my side, so I stopped this task.")
+
+    async def _plan_step(self, snapshot: p.UiaSnapshot, generation: int) -> None:
+        task = self.task or ""
+        if self._reply is not None:
+            await self._finish(self._reply.outcome(snapshot))
+            return
+        quick, self._instant = self._instant, None  # the first look only
+        for _ in range(MAX_DENIALS):
+            if self._steps >= MAX_STEPS:
+                await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.")
+                return
+            self._steps += 1
+            cid = f"c{self._steps}"
+            step = quick.step(snapshot, cid, spoken=self.voice) if quick else None
+            asked, quick = quick if step else None, None  # a refusal goes to the model
+            if step is None:
+                try:
+                    step = await planner.next_step(self._model, task, self.history, snapshot, cid)
+                except (ProviderError, planner.PlanError) as exc:
+                    if generation == self._generation:
+                        await self._finish(f"I could not plan the next step: {exc}")
+                    return
+            if generation != self._generation:
+                return  # the user interrupted or started something else while the model was thinking
+            # Rules let a few things through when the user typed them themselves. A transcript is not typing.
+            typed = "" if self.voice else task
+            review = gate.review(step.command, snapshot, typed, tainted=self.tainted)
+            # Which look at the screen this was planned from: the host runs it on that one or not at all.
+            command = review.command.model_copy(update={"observation": snapshot.id})
+            if p.rules.taints(command.kind, command.args):
+                self._reading.add(command.cid)
+            if command.kind == "done":
+                await self._finish(step.say)
+                return
+            if command.verdict == "deny":
+                self.history.append(f"{step.say} -> refused by the safety rules: {review.reason}")
+                # Sent only so the host can write it to the audit log (INV-10). The host never runs a deny.
+                await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
+                continue
+            say = step.say
+            if say == command.kind:  # the model left out its description: use the real command instead
+                say = " ".join(gate.describe(command, snapshot).split())[:200]
+            self._pending[command.cid] = _recall(say, command)
+            self._quick = (command.cid, asked) if asked else None
+            await self._send(p.Say(text=say))
+            await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
+            if command.verdict == "confirm":
+                await self._send(
+                    p.ConfirmRequest(
+                        ref=command.cid, summary=gate.describe(command, snapshot), details=review.reason
+                    )
+                )
+            return
+        if generation == self._generation:
+            await self._finish("I stopped: the safety rules refused everything I tried.")
+
+
+def _authorised(header: str | None, token: str) -> bool:
+    return header is not None and hmac.compare_digest(header.encode(), f"Bearer {token}".encode())
+
+
+async def run(
+    token: str,
+    model: planner.Completer,
+    port: int = 0,
+    ready: Callable[[int], Any] = print,
+    speech: Transcriber | None = None,
+) -> None:
+    def check(connection: ServerConnection, request: Any) -> Any:
+        if request.path != "/v1" or not _authorised(request.headers.get("Authorization"), token):
+            return connection.respond(HTTPStatus.UNAUTHORIZED, "unauthorised\n")
+        return None
+
+    async def handler(connection: ServerConnection) -> None:
+        async def send(body: p.messages.Body) -> None:
+            with contextlib.suppress(ConnectionClosed):
+                await connection.send(p.encode(body))
+
+        session = Session(model, send, speech)
+        try:
+            async for raw in connection:
+                try:
+                    body = p.decode(raw)
+                except ValueError:
+                    await send(p.ErrorMsg(code="bad_message", message="unreadable message"))
+                    continue
+                await session.handle(body)
+        finally:
+            await session.handle(p.UserInterrupt(kind="stop_button", state="stopped"))
+
+    async with serve(handler, "127.0.0.1", port, process_request=check, max_size=4 * 1024 * 1024) as server:
+        ready(int(next(iter(server.sockets)).getsockname()[1]))
+        await server.serve_forever()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Updraft engine (protocol v1 server).")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "config.toml")
+    args = parser.parse_args(argv)
+    token = os.environ.get("UPDRAFT_LAUNCH_TOKEN", "")
+    if not token:
+        print("UPDRAFT_LAUNCH_TOKEN is not set; the host starts the engine.", file=sys.stderr)
+        return 2
+    try:
+        model = NimClient(load_lane(args.config))
+    except (ProviderError, OSError, KeyError) as exc:
+        print(f"engine cannot start: {exc}", file=sys.stderr)
+        return 3
+    speech: Transcriber | None = None
+    try:
+        speech = Transcriber.from_config(args.config)
+    except (SpeechError, OSError, KeyError) as exc:  # typing still works without voice
+        print(f"voice is off: {exc}", file=sys.stderr)
+
+    def announce(port: int) -> None:
+        print(f"UPDRAFT_ENGINE_PORT {port}", flush=True)
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(run(token, model, args.port, announce, speech))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
