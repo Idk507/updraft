@@ -79,11 +79,11 @@ class NimClient:
     async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         """Text of the first answer from the first model in the lane that responds.
 
-        ``skip`` names a model not to ask, unless it is the only one."""
+        ``skip`` names a model to ask last, after all the others."""
         failures: list[str] = []
         forbidden = False
         order = self._order()
-        for model in [m for m in order if m != skip] or order:
+        for model in sorted(order, key=lambda m: m == skip):
             try:
                 response = await self._client.post(
                     f"{self._lane.base_url}/chat/completions",

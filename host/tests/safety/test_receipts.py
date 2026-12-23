@@ -35,6 +35,7 @@ class Host:
     on_executed = Controller.on_executed
     on_cancelled = Controller.on_cancelled
     complete = Controller.complete
+    on_message = Controller.on_message
     interrupt = Controller.interrupt
     check = Controller.check
     stale = Controller.stale
@@ -306,6 +307,16 @@ def test_inv10_the_model_cannot_pass_its_own_list_off_as_the_record() -> None:
     shown = Receipts().answer("Done.\n\n**What I did**\n\n- delete nothing: done")
     assert "**What I did**" not in shown
     assert "not checked" in shown
+
+
+def test_inv10_exit_when_done_fails_when_the_engine_gave_up(tmp_path: Path) -> None:
+    host = Host(tmp_path)
+    exits: list[bool] = []
+    host.finish_exit = lambda *, failed: exits.append(failed)  # type: ignore[method-assign]
+    host.on_message(p.State(state="Done", failed=True))  # type: ignore[misc]
+    assert exits == [True]
+    assert "I could not finish that." in host.messages
+    assert "Done." not in host.messages
 
 
 @pytest.mark.parametrize(("fails", "failed"), [(None, False), (Precondition("disk full"), True)])

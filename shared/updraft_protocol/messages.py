@@ -131,6 +131,7 @@ class State(_Body):
     type_name: ClassVar[str] = "state"
     state: Literal["Idle", "Listening", "Planning", "Acting", "Verifying", "Paused", "Confirming", "Done"]
     task: str | None = None
+    failed: bool = False  # with Done: the engine gave the task up
 
 
 class ErrorMsg(_Body):

@@ -340,11 +340,11 @@ def _key_downs(batch: list[si.INPUT]) -> list[int]:
     return [e.ki.wVk for e in batch if e.type == 1 and not e.ki.dwFlags & si.KEY_UP]
 
 
-@pytest.mark.parametrize(("kind", "keys"), [("Edit", [0x23]), ("Document", [0x11, 0x23])])
-def test_typing_without_clear_goes_after_the_text_that_is_there(kind: str, keys: list[int]) -> None:
+@pytest.mark.parametrize("kind", ["Edit", "Document"])
+def test_typing_without_clear_goes_after_the_text_that_is_there(kind: str) -> None:
     w = World()
     w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
-    assert _key_downs(w.sent[2]) == keys  # after the move and the click, before the first character
+    assert _key_downs(w.sent[2]) == [0x11, 0x23]  # ctrl+end, after the click and before the first character
     assert len(w.sent) == 5
     assert all(e.ki.dwExtraInfo == 0x55504452 for batch in w.sent[2:] for e in batch)
 

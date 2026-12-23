@@ -44,7 +44,7 @@ fixtures in `fixtures/`; round-trip tests in `shared/tests/`.
 | `say` | Spoken or shown reply | `text`, `speak` (bool) |
 | `uia.query` | Engine needs detail | `selector` or `eid`, `depth` |
 | `watch.register` | Trigger-gate condition | `wid`, `predicate` {kind (uia_event/pixel_change/window_title), args}, `timeout_ms` |
-| `state` | Session state changes | `state` (Idle/Listening/Planning/Acting/Verifying/Paused/Confirming/Done), `task?` |
+| `state` | Session state changes | `state` (Idle/Listening/Planning/Acting/Verifying/Paused/Confirming/Done), `task?`, `failed?` (with Done: the engine gave the task up) |
 | `usage` | Periodically | `tokens_in`, `tokens_out`, `cost_estimate`, `budget_used_pct` |
 | `error` | Recoverable or fatal error | `code`, `message`, `fatal` |
 

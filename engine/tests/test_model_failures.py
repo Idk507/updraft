@@ -66,6 +66,14 @@ async def test_the_retry_skips_the_model_that_answered_badly() -> None:
     assert asked == ["a", "b"]
 
 
+async def test_the_retry_asks_the_skipped_model_when_no_other_answers() -> None:
+    asked: list[str] = []
+    answers = {"a": [(500, "", "stop")], "b": [(200, "nonsense", "stop"), (200, GOOD, "stop")]}
+    step = await planner.next_step(client_for(answers, asked), "t", [], EMPTY, "c1")
+    assert step.command.kind == "done"
+    assert asked == ["a", "b", "a", "b"]
+
+
 async def test_the_retry_uses_the_only_model_again() -> None:
     asked: list[str] = []
     client = client_for({"a": [(200, "nonsense", "stop"), (200, GOOD, "stop")]}, asked)
@@ -144,7 +152,7 @@ async def test_an_unexpected_error_ends_the_task_safely(answer: str | Exception)
     assert session._job is not None
     await asyncio.wait_for(session._job, 1)
     last = sent[-1]
-    assert isinstance(last, p.State) and last.state == "Done"
+    assert isinstance(last, p.State) and last.state == "Done" and last.failed
     assert not session._pending
     said = [m.text for m in sent if isinstance(m, p.Say)]
     assert said[-1] == "Something went wrong on my side, so I stopped this task."

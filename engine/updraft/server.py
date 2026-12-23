@@ -140,10 +140,10 @@ class Session:
             self._job.cancel()
         self._job = None
 
-    async def _finish(self, text: str) -> None:
+    async def _finish(self, text: str, *, failed: bool = False) -> None:
         self._active = False
         await self._send(p.Say(text=text))
-        await self._send(p.State(state="Done", task=self.task))
+        await self._send(p.State(state="Done", task=self.task, failed=failed))
 
     async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         try:
@@ -153,7 +153,7 @@ class Session:
             print(f"planning failed: {type(exc).__name__}", file=sys.stderr)
             if generation == self._generation:
                 self._pending, self._quick, self._reply = {}, None, None
-                await self._finish("Something went wrong on my side, so I stopped this task.")
+                await self._finish("Something went wrong on my side, so I stopped this task.", failed=True)
 
     async def _plan_step(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         task = self.task or ""
@@ -163,7 +163,7 @@ class Session:
         quick, self._instant = self._instant, None  # the first look only
         for _ in range(MAX_DENIALS):
             if self._steps >= MAX_STEPS:
-                await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.")
+                await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.", failed=True)
                 return
             self._steps += 1
             cid = f"c{self._steps}"
@@ -174,7 +174,7 @@ class Session:
                     step = await planner.next_step(self._model, task, self.history, snapshot, cid)
                 except (ProviderError, planner.PlanError) as exc:
                     if generation == self._generation:
-                        await self._finish(f"I could not plan the next step: {exc}")
+                        await self._finish(f"I could not plan the next step: {exc}", failed=True)
                     return
             if generation != self._generation:
                 return  # the user interrupted or started something else while the model was thinking
@@ -208,7 +208,7 @@ class Session:
                 )
             return
         if generation == self._generation:
-            await self._finish("I stopped: the safety rules refused everything I tried.")
+            await self._finish("I stopped: the safety rules refused everything I tried.", failed=True)
 
 
 def _authorised(header: str | None, token: str) -> bool:

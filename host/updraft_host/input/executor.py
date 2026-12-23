@@ -206,7 +206,8 @@ class Executor:
         # The click may have put the caret mid-text. Text fields only: End changes a list or spinner value.
         elif element.value and element.type in ("Edit", "Document"):
             self._check_key()
-            self._send_keys(combo_events("ctrl+end" if element.type == "Document" else "end"))
+            # End alone stops at the end of a line, also a wrapped one, and the value here may be cut short.
+            self._send_keys(combo_events("ctrl+end"))
         for char in text:
             self._check_key()
             self._check_password()

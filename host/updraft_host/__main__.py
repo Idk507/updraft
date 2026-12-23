@@ -410,8 +410,8 @@ class Controller(QObject):
             case p.Actions(commands=commands):
                 for command in commands[:1]:
                     self.on_command(command)
-            case p.State(state="Done"):
-                self.complete()
+            case p.State(state="Done", failed=failed):
+                self.complete(failed=failed)
             case _:
                 # Including confirm.request: whether to ask, and what the card says, is decided here.
                 pass
@@ -723,20 +723,24 @@ class Controller(QObject):
 
     # ---- ending -------------------------------------------------------------------------------------
 
-    def complete(self) -> None:
+    def complete(self, *, failed: bool = False) -> None:
         self.run_id += 1
         self.running = False
         self.pending, self.card = {}, None
         self.guard.disarm()
         self.shell.end_session()
-        self.audit.write("task.done", "agent")
         self.receipts.close()
         troubled = self.receipts.troubled
-        self.shell.cursor.set_state(CursorState.ERROR if troubled else CursorState.DONE)
+        ended = "Finished, but not every step succeeded." if troubled else "Done."
+        if failed:
+            ended = "I could not finish that."
+        failed = failed or troubled
+        self.audit.write("task.done", "agent", failed=failed)
+        self.shell.cursor.set_state(CursorState.ERROR if failed else CursorState.DONE)
         self.shell.bar.set_answer(self.receipts.answer(self.last_say))
-        self.message("Finished, but not every step succeeded." if troubled else "Done.")
+        self.message(ended)
         print(f"updraft: {self.last_say}", flush=True)
-        self.finish_exit(failed=troubled)
+        self.finish_exit(failed=failed)
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
         was_running = self.running
