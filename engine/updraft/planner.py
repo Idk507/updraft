@@ -65,7 +65,9 @@ Rules:
   the user names that folder.
 - Read and edit files with shell and write_file, not with open_app. When a value has to be picked out of a
   file, first read the whole file with Get-Content, then save the value with write_file. Never guess which
-  line holds it.
+  line holds it. Never copy the
+  whole file when only one value was asked for.
+- When the user names the file and where it goes, do it straight away, without listing folders first.
 - If a step failed or was not available, try a different way. Never send the same command again.
 - If the safety rules refused a step, do not try another way to do it: reply done and say why.
 - Only use element ids from the CURRENT controls list.
