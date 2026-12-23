@@ -100,7 +100,11 @@ async def drive(case: Case, work: Path, model: Any) -> dict[str, Any]:
 
     home = work.parent / f"{work.name}-home"  # "my Desktop" is a throwaway folder, never the real one
     os.environ["UPDRAFT_UNDO"] = str(home / "undo")
-    runner = ToolRunner(work, check_running, home=home, timeout_s=COMMAND_TIMEOUT_S)
+    # The harness confirms for the user, and the app lets a confirmed command run for 15 minutes. Here it gets
+    # the same limit as any other, so one that never ends is reported back to the planner within the case.
+    runner = ToolRunner(
+        work, check_running, home=home, timeout_s=COMMAND_TIMEOUT_S, approved_timeout_s=COMMAND_TIMEOUT_S
+    )
 
     def sandbox_problem(command: Any) -> str | None:
         args = command.args

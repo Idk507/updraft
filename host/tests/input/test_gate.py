@@ -168,7 +168,8 @@ def test_inv2_the_real_gate_refuses_when_no_guard_is_running(monkeypatch: pytest
 def test_inv7_real_foreground_and_hit_test_reads_return_plain_values() -> None:
     pid = winapi.foreground_window_pid()
     assert pid is None or pid > 0
-    assert winapi.window_at_point(-32000, -32000) is None  # far outside every monitor
+    # Not -32000: Windows parks minimised windows there, so the hit test can find one
+    assert winapi.window_at_point(-100000, -100000) is None  # far outside every monitor
     desktop_hit = winapi.window_at_point(0, 0)
     assert desktop_hit is None or desktop_hit > 0
     x, y = winapi.cursor_position()

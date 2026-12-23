@@ -166,6 +166,10 @@ KNOWN_SAFE_COMMAND = re.compile(
 STORED_SECRETS = re.compile(
     r"\b(cmdkey|vaultcmd|CredRead\w*|CredEnumerate\w*|Get-StoredCredential|PasswordVault|keyring|win32cred)\b"
     r"|NVIDIA_API_KEY|Microsoft\.CredentialManager"
+    # Windows' own screens for stored passwords: keymgr (also through rundll32), the backup wizard and the
+    # Control Panel id of Credential Manager
+    r"|\bkeymgr\.(?:dll|cpl)\b|\brundll32\b[^|;\n]*\bkeymgr\b|\bKRShowKeyMgr\b|\bcredwiz\b"
+    r"|1206F5F1-0569-412C-8FEC-3204630DFB70"
     r"|\bupdraf~\d"  # the folder's 8.3 short name
     r"|\.upd\w*[*?]"  # a wildcard that would match the folder
     r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
@@ -424,7 +428,10 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             line = str(args.get("command", ""))
             if STORED_SECRETS.search(line):
                 return _result(
-                    command, "deny", "R2", "this could read your saved API key or Updraft's own settings"
+                    command,
+                    "deny",
+                    "R2",
+                    "this could read stored passwords, your saved API key or Updraft's own settings",
                 )
             if not line.strip() or len(line) > MAX_COMMAND:
                 return _result(command, "deny", "R2", f"a command must be 1 to {MAX_COMMAND} characters")

@@ -456,3 +456,43 @@ def test_inv7_listing_the_work_folder_does_not_taint(line: str) -> None:
 )
 def test_inv7_anything_more_than_a_work_folder_listing_still_taints(line: str) -> None:
     assert rules.taints("shell", {"command": line})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "control keymgr.dll",
+        "control.exe KEYMGR.DLL",
+        "control keymgr.cpl",
+        "rundll32 keymgr.dll,KRShowKeyMgr",
+        "rundll32.exe keymgr.dll, KRShowKeyMgr",
+        "rundll32 keymgr,KRShowKeyMgr",
+        'rundll32 "keymgr",PRShowSaveWizardExW',
+        "rundll32 keymgr PRShowSaveWizardExW",
+        "rundll32 shell32.dll,Control_RunDLL keymgr",
+        r"rundll32 C:\Windows\System32\keymgr.dll,PRShowSaveWizardExW",
+        "Start-Process rundll32 -ArgumentList 'keymgr.dll,KRShowKeyMgr'",
+        "control /name Microsoft.CredentialManager",
+        "explorer shell:::{1206F5F1-0569-412C-8FEC-3204630DFB70}",
+        "vaultcmd /list",
+        "credwiz.exe",
+    ],
+)
+def test_inv9_stored_password_screens_are_refused(line: str) -> None:
+    assert _tool("shell", command=line) == "deny"
+    assert _tool("shell", tainted=True, command=line) == "deny"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Get-Content keymgr-notes.txt",
+        "Select-String keymgr, notes.txt",
+        "Get-ChildItem credentials",
+        "Move-Item vault.txt archive",
+        "control mouse",
+        "rundll32 user32.dll,LockWorkStation",
+    ],
+)
+def test_inv9_ordinary_commands_near_the_password_rule_are_not_refused(line: str) -> None:
+    assert _tool("shell", command=line) != "deny"
