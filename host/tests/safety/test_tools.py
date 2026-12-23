@@ -143,7 +143,8 @@ def test_a_command_runs_in_the_work_folder_and_returns_its_output(runner: ToolRu
 
 @pytest.mark.skipif(sys.platform != "win32", reason="runs PowerShell")
 def test_a_failing_command_reports_its_exit_code(runner: ToolRunner) -> None:
-    with pytest.raises(Precondition, match="exit code 7"):
+    # The engine treats everything after this first line as outside text (INV-7).
+    with pytest.raises(Precondition, match=r"^the command failed \(exit code 7\):\n"):
         runner.run(command("shell", "confirm", command="exit 7"), approved=True)
 
 

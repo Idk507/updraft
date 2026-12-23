@@ -97,7 +97,12 @@ class Session:
                 if ref in self._reading and (output or status == "precondition_failed"):
                     self.tainted = True
                 if what is not None:
-                    line = f"{what} -> {status}" + (f" ({error})" if error else "")
+                    # A failed command's error carries what it printed below the first line: that is
+                    # outside text too, so it goes in the output block with the rest.
+                    reason, _, printed = (error or "").partition("\n")
+                    output = "\n".join(part for part in (printed, output) if part)
+                    reason = reason.replace("<", "\\u003c")  # it can quote what the model asked for
+                    line = f"{what} -> {status}" + (f" ({reason})" if reason else "")
                     if output:
                         line += "\n<output>\n" + output.replace("</output", "< /output") + "\n</output>"
                     self.history.append(line)
