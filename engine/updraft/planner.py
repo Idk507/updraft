@@ -57,6 +57,7 @@ Clicking and typing, only on controls listed in <screen>:
 
 Finishing:
 - {"kind":"done","say":"<what you did, and the answer if the user asked a question. Short Markdown is fine>"}
+  Add "failed":true if you are giving up: the task, or part of it, was not done.
 
 Rules:
 - One action per reply. Paths are relative to your work folder. A file or folder the user names without
@@ -72,7 +73,8 @@ Rules:
 - If the safety rules refused a step, do not try another way to do it: reply done and say why.
 - Only use element ids from the CURRENT controls list.
 - Check the history first. Never repeat an action that already succeeded unless the task asks for it.
-- As soon as the task is complete, reply with kind "done". If it cannot be done, reply "done" and say why.
+- As soon as the task is complete, reply with kind "done". If it cannot be done, reply "done" with
+  "failed":true and say why.
 - When the user asks you to type or click in an app, it only counts if it happens on that app's controls.
   Never do it with write_file or shell instead. If the app has not been opened yet, use open_app. If you
   already tried to open it and its controls are not in <screen>, reply "done" and say that you could not
@@ -92,6 +94,7 @@ class PlanError(ValueError):
 class Step:
     command: Command
     say: str
+    failed: bool = False  # with done: the model gave up
 
 
 def render(task: str, history: list[str], snapshot: UiaSnapshot) -> list[dict[str, Any]]:
@@ -198,7 +201,7 @@ def parse(answer: str, cid: str) -> Step:
     command = Command(
         cid=cid, kind=kind, args=args, target=str(target) if target else None, origin_tags=["MODEL"]
     )
-    return Step(command, say)
+    return Step(command, say, failed=kind == "done" and data.get("failed") is True)
 
 
 async def next_step(model: Completer, task: str, history: list[str], snapshot: UiaSnapshot, cid: str) -> Step:

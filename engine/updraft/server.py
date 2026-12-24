@@ -31,6 +31,7 @@ from updraft.speech import SpeechError, Transcriber
 
 MAX_STEPS = 15
 MAX_DENIALS = 3
+ALREADY_TYPED = "That text is already typed, so I stopped rather than type it twice."
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
 Send = Callable[[p.messages.Body], Awaitable[None]]
@@ -44,6 +45,25 @@ def _recall(say: str, command: p.Command) -> str:
     }
     shown = json.dumps(args, ensure_ascii=False).replace("<", "\\u003c")  # cannot form a tag
     return f"{say} [{command.kind} {shown}]"
+
+
+def _typing(command: p.Command, snapshot: p.UiaSnapshot) -> tuple[object, ...] | None:
+    """What a type step would do, to tell when the model asks for the very same one again."""
+    if command.kind != "type":
+        return None
+    box = next((e for e in snapshot.elements if e.eid == command.target), None)
+    where = (box.type, box.name, box.bounds[:2]) if box else (command.target,)
+    return (where, command.args.get("text"), command.args.get("clear"))
+
+
+def _button(command: p.Command, snapshot: p.UiaSnapshot) -> tuple[str, str] | None:
+    """The control a click step is aimed at."""
+    box = next((e for e in snapshot.elements if e.eid == command.target), None)
+    return (box.type, box.name) if command.kind == "click" and box else None
+
+
+def _menu(snapshot: p.UiaSnapshot) -> set[str]:
+    return {e.name for e in snapshot.elements if e.type == "MenuItem"}
 
 
 class Session:
@@ -64,6 +84,10 @@ class Session:
         self._steps = 0
         self._pending: dict[str, str] = {}  # cid -> description, sent to the host and not yet answered
         self._job: asyncio.Task[None] | None = None
+        self._typing: dict[str, tuple[object, ...]] = {}  # cid -> what a sent type step would do
+        self._typed: tuple[object, ...] | None = None  # the step before this one typed exactly this
+        self._clicking: dict[str, tuple[tuple[str, str], set[str]]] = {}  # cid -> control, menu items then
+        self._clicked: tuple[tuple[str, str], set[str]] | None = None  # the same for the step before this one
         self._instant: instant.Instant | None = None  # a phrase waiting for its first look at the screen
         self._quick: tuple[str, instant.Instant] | None = None  # (cid, instant command) not yet ok
         self._reply: instant.Instant | None = None  # finish at the next look, without asking the model
@@ -77,6 +101,8 @@ class Session:
             case p.TextInput(text=text, source=source):
                 self._cancel()
                 self._reading = set()  # cids start again at c1
+                self._typing, self._typed = {}, None
+                self._clicking, self._clicked = {}, None
                 word = text.strip().strip(".!").lower()
                 resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
                 if not resume:
@@ -90,6 +116,11 @@ class Session:
                     self._job = asyncio.create_task(self._plan(body, self._generation))
             case p.ActionResult(ref=ref, status=status, error=error, output=output):
                 what = self._pending.pop(ref, None)
+                if what is not None:
+                    typing = self._typing.pop(ref, None)
+                    self._typed = typing if status == "ok" else None
+                    clicked = self._clicking.pop(ref, None)
+                    self._clicked = clicked if status == "ok" else None
                 if what is not None and self._quick is not None and ref == self._quick[0]:
                     # Not ok: nothing is set, so the next look goes to the model, which reads why.
                     self._reply = self._quick[1] if status == "ok" else None
@@ -161,6 +192,7 @@ class Session:
             await self._finish(self._reply.outcome(snapshot))
             return
         quick, self._instant = self._instant, None  # the first look only
+        repeated = reopened = False
         for _ in range(MAX_DENIALS):
             if self._steps >= MAX_STEPS:
                 await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.", failed=True)
@@ -186,17 +218,44 @@ class Session:
             if p.rules.taints(command.kind, command.args):
                 self._reading.add(command.cid)
             if command.kind == "done":
-                await self._finish(step.say)
+                await self._finish(step.say, failed=step.failed)
                 return
             if command.verdict == "deny":
                 self.history.append(f"{step.say} -> refused by the safety rules: {review.reason}")
                 # Sent only so the host can write it to the audit log (INV-10). The host never runs a deny.
                 await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
+                repeated = reopened = False
                 continue
+            typing = _typing(command, snapshot)
+            if typing is not None and typing == self._typed:
+                repeated = True
+                self.history.append(
+                    f"{step.say} -> not sent: that text is already in that box. "
+                    "Do something else or reply done."
+                )
+                continue
+            click = _button(command, snapshot)
+            if click and self._clicked and click == self._clicked[0]:
+                items = [
+                    e.eid
+                    for e in snapshot.elements
+                    if e.type == "MenuItem" and e.name not in self._clicked[1]
+                ]
+                if items:  # only ids: what the items are called is screen text (INV-7)
+                    reopened = True
+                    self.history.append(
+                        f"{step.say} -> not sent: the menu that button opens is already open (items "
+                        f"{', '.join(items)}) and a second click would close it. Click one of its items."
+                    )
+                    continue
             say = step.say
             if say == command.kind:  # the model left out its description: use the real command instead
                 say = " ".join(gate.describe(command, snapshot).split())[:200]
             self._pending[command.cid] = _recall(say, command)
+            if typing is not None:
+                self._typing[command.cid] = typing
+            if click:
+                self._clicking[command.cid] = (click, _menu(snapshot))
             self._quick = (command.cid, asked) if asked else None
             await self._send(p.Say(text=say))
             await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
@@ -208,7 +267,12 @@ class Session:
                 )
             return
         if generation == self._generation:
-            await self._finish("I stopped: the safety rules refused everything I tried.", failed=True)
+            if repeated:
+                await self._finish(ALREADY_TYPED, failed=True)
+            elif reopened:
+                await self._finish("The menu is open, but I could not pick from it.", failed=True)
+            else:
+                await self._finish("I stopped: the safety rules refused everything I tried.", failed=True)
 
 
 def _authorised(header: str | None, token: str) -> bool:

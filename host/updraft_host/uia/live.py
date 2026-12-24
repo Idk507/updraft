@@ -28,6 +28,9 @@ KEEP = {
 MAX_ELEMENTS = 150
 MAX_DEPTH = 12
 MAX_VALUE = 200
+MAX_READ = 100_000  # how much of a document is read to find its end
+# Controls whose value is their text, and which are sometimes named after it.
+TEXT_KINDS = ("Edit", "Document", "ComboBox", "Spinner")
 TOLERANCE = 8  # physical pixels an edge of a control may move inside its window and still be the same one
 
 Rect = tuple[int, int, int, int]
@@ -79,14 +82,21 @@ def _type_of(control: Any) -> str:
     return str(control.ControlTypeName).removesuffix("Control")
 
 
+def _short(text: str) -> str:
+    """The start and the end: the planner has to see where new text went."""
+    half = (MAX_VALUE - 3) // 2
+    return text if len(text) <= MAX_VALUE else f"{text[:half]} … {text[-half:]}"
+
+
 def _value_of(control: Any, kind: str) -> str | None:
+    """The whole value, for comparing. Only ``_short`` of it leaves this module."""
     try:
-        if kind in {"Edit", "Document", "ComboBox", "Spinner"}:
+        if kind in TEXT_KINDS:
             pattern = control.GetValuePattern()
             if pattern is None and kind == "Document":
                 text = control.GetTextPattern()
-                return None if text is None else str(text.DocumentRange.GetText(MAX_VALUE))
-            return None if pattern is None else str(pattern.Value)[:MAX_VALUE]
+                return None if text is None else str(text.DocumentRange.GetText(MAX_READ))
+            return None if pattern is None else str(pattern.Value)
         if kind == "CheckBox":
             pattern = control.GetTogglePattern()
             return None if pattern is None else ("checked" if pattern.ToggleState else "unchecked")
@@ -98,6 +108,12 @@ def _value_of(control: Any, kind: str) -> str | None:
     return None
 
 
+def _name_of(control: Any, kind: str) -> str:
+    """Cut the same way as the value, so a box named after its text is still seen to be (INV-9)."""
+    name = str(control.Name)
+    return _short(name) if kind in TEXT_KINDS else name[:MAX_VALUE]
+
+
 def _describe(control: Any, eid: str) -> Element | None:
     if bool(control.IsPassword):
         return None
@@ -107,8 +123,11 @@ def _describe(control: Any, eid: str) -> Element | None:
     rect = control.BoundingRectangle
     if rect.right <= rect.left or rect.bottom <= rect.top:
         return None
-    name = str(control.Name)[:MAX_VALUE]
+    name = _name_of(control, kind)
     value = _value_of(control, kind)
+    if value is not None:
+        # A document read up to the limit does not show its end: give only the start.
+        value = value[: MAX_VALUE - 2] + " …" if len(value) >= MAX_READ else _short(value)
     if kind == "Text":
         try:  # status labels often carry their live text in the description
             help_text = str(control.GetPropertyValue(30013) or "") or str(
@@ -161,7 +180,8 @@ class LiveUia:
                     if element is not None:
                         identity = _identity(child, element, corner)
                         elements.append(element)
-                        self._controls[element.eid] = (child, identity, element.value)
+                        whole = _value_of(child, element.type)  # kept here only, to notice any edit
+                        self._controls[element.eid] = (child, identity, whole)
                 except Exception:  # a control can vanish while we read it  # noqa: S112
                     continue
                 visit(child, depth + 1)
@@ -185,7 +205,7 @@ class LiveUia:
                 return Identity("password", "", "", (0, 0, 0, 0))
             r = control.BoundingRectangle
             bounds = (int(r.left), int(r.top), int(r.right), int(r.bottom))
-            name = str(control.Name)[:MAX_VALUE]
+            name = _name_of(control, _type_of(control))
             return Identity(_type_of(control), name, _automation_id(control), _relative(bounds, corner))
         except Exception:
             return None
@@ -243,7 +263,7 @@ class LiveUia:
             raise ScreenChanged("the target control moved, changed or went away since I looked")
         if not element.enabled:  # the same control, but it would ignore the click (or was always greyed out)
             raise ScreenChanged("the target control is greyed out")
-        if command.kind == "type" and command.args.get("clear") and element.value != value:
+        if command.kind == "type" and command.args.get("clear") and _value_of(control, element.type) != value:
             raise ScreenChanged("the text in that box changed since I looked")
         return element
 
