@@ -156,7 +156,7 @@ def test_a_command_too_long_to_show_or_with_hidden_characters_is_refused() -> No
     assert _tool("shell", command="   ") == "deny"
 
 
-@pytest.mark.parametrize("path", ["demo/hello.py", "demo\\notes.txt", "a.md"])
+@pytest.mark.parametrize("path", ["demo/hello.json", "demo\\notes.txt", "a.md"])
 def test_a_plain_file_in_the_work_folder_is_allowed(path: str) -> None:
     assert _tool("write_file", path=path, content="x") == "allow"
 

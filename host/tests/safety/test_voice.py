@@ -212,6 +212,7 @@ def test_inv7_the_host_does_not_count_a_transcript_as_typed(spoken: bool, verdic
         snapshot=NO_APP,
         tainted=False,
         paged=False,
+        saw_page=False,
         tools=lambda: SimpleNamespace(needs_review=lambda command: ""),
     )
     command = p.Command(

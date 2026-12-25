@@ -22,7 +22,15 @@ from pathlib import Path, PureWindowsPath
 from typing import IO
 
 from updraft_protocol import Command
-from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE, TOOLS, is_web_address
+from updraft_protocol.rules import (
+    DENIED_EXES,
+    HIDING_CHARACTERS,
+    KNOWN_APPS,
+    RUNNABLE,
+    TOOLS,
+    is_web_address,
+    taints,
+)
 
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
@@ -187,6 +195,10 @@ def _denied_target(target: str) -> bool:
     return program.name.lower() in NEVER or (ending == ".exe" and program.stem.lower() in DENIED_EXES)
 
 
+LINK_OUT = "a link in the work folder leads outside it; use list_folder to see names"
+MAX_LINK_CHECK = 20_000  # entries
+
+
 @dataclass
 class ToolRunner:
     workspace: Path
@@ -278,6 +290,8 @@ class ToolRunner:
                 case "system_info":
                     return _shorten(system.report(str(args.get("topic", "")), self.check_running))
                 case "shell":
+                    if not approved:
+                        self._refuse_links(str(args["command"]))
                     # A command the user confirmed, or an everyday one such as a download, may take minutes.
                     return self._shell(
                         self.located(str(args["command"])),
@@ -473,6 +487,41 @@ class ToolRunner:
             message = f"I stopped the command because {reason}. What it wrote is still there."
             self.progress(message)  # on screen for the user, not only in the planner's error
             raise Unfinished(message)
+
+    def _refuse_links(self, line: str) -> None:
+        """A listing of the work folder does not count as outside text, so it must not show the names behind
+        a link that leads out of it. Text alone cannot show this; the disk can."""
+        words = line.split()
+        if (
+            not words
+            or words[0].lower() not in {"get-childitem", "dir", "ls"}
+            or taints("shell", {"command": line})
+        ):
+            return
+        root = self.workspace.resolve()
+        flags = [w[1:].lower() for w in words[1:] if w.startswith("-")]
+        deep = any(f == "s" or (f and ("recurse".startswith(f) or "depth".startswith(f))) for f in flags)
+        pending = [root] if deep else []
+        for word in words[1:]:
+            if not word.startswith("-") and not (self.workspace / word).resolve().is_relative_to(root):
+                raise Precondition(LINK_OUT)
+        looked = 0
+        while pending:
+            try:
+                with os.scandir(pending.pop()) as found:
+                    entries = list(found)
+                for entry in entries:
+                    looked += 1
+                    self.check_running()
+                    if looked > MAX_LINK_CHECK:
+                        raise Precondition("too much to check for links: list one folder, or use list_folder")
+                    if getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
+                        if not Path(entry.path).resolve().is_relative_to(root):
+                            raise Precondition(LINK_OUT)
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+            except OSError as exc:
+                raise Precondition("I could not check for links there: use list_folder") from exc
 
     def _shell(self, line: str, *, long: bool, max_written: int) -> str:
         shell = shutil.which("pwsh") or shutil.which("powershell")

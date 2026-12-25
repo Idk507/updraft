@@ -30,7 +30,7 @@ class Scripted:
         return self.answers.pop(0)
 
 
-async def drive(model: Scripted) -> tuple[Session, list[p.messages.Body]]:
+async def drive(model: Scripted, first: p.UiaSnapshot | None = None) -> tuple[Session, list[p.messages.Body]]:
     sent: list[p.messages.Body] = []
 
     async def send(body: p.messages.Body) -> None:
@@ -38,7 +38,7 @@ async def drive(model: Scripted) -> tuple[Session, list[p.messages.Body]]:
 
     session = Session(model, send)
     await session.handle(p.TextInput(text="put Alice in Name"))
-    await session.handle(snapshot())
+    await session.handle(first or snapshot())
     return session, sent
 
 

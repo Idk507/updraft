@@ -102,6 +102,7 @@ class Host:
         self.audit = AuditLog(directory)
         self.drive, self.running, self.starting, self.spoken, self.tainted = True, True, False, False, False
         self.acted, self.paged, self.apps = False, False, ()
+        self.saw_page = False
         self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
@@ -498,3 +499,24 @@ def test_inv7_the_host_remembers_that_the_task_worked_in_a_page(host: Host) -> N
     host.on_snapshot(host.run_id, page, "")
     write = p.Command(cid="c", kind="write_file", args={"path": "a.txt", "content": "x"}, verdict="allow")
     assert host.paged and host.check(write)[0].verdict == "confirm"
+
+
+def test_inv7_the_host_counts_a_page_carried_into_the_next_app(host: Host) -> None:
+    page = p.UiaSnapshot(id="n", window=p.WindowInfo(hwnd=1, title="", process="chrome.exe"), elements=[])
+    host.on_snapshot(host.run_id, page, "")  # the task began with a page in front
+    assert not host.paged
+    nothing = p.UiaSnapshot(id="m", window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
+    host.on_snapshot(host.run_id, nothing, "")  # the engine may carry the text even with no window
+    assert host.paged
+
+
+def test_inv8_a_folder_window_gone_to_control_panel_is_not_looked_at_or_acted_in(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked = len(host.sent)
+    command = host.command("click", "Save")
+    monkeypatch.setattr(main.allowlist, "is_control_panel", lambda window: True)
+    host.on_command(command)
+    host.settle()
+    assert host.ran == [] and "Control Panel" in (host.results()[-1].error or "")
+    assert all(not m.elements for m in host.sent[looked:] if isinstance(m, p.UiaSnapshot))

@@ -269,4 +269,5 @@ def test_the_taskbar_tray_and_desktop_do_not_replace_the_target_app(
 def test_a_folder_window_or_another_app_still_becomes_the_target(
     monkeypatch: pytest.MonkeyPatch, window_class: str, process: str
 ) -> None:
+    monkeypatch.setattr(allowlist, "_locations", lambda hwnd: ["C:\\Windows"])  # an ordinary folder
     assert _track(monkeypatch, window_class, process) == process

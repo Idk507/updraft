@@ -147,7 +147,8 @@ READ_ONLY_COMMAND = re.compile(
     re.IGNORECASE,
 )
 # The only kinds of file that are created without asking. Anything else might run when opened.
-PLAIN_SUFFIXES = (".txt", ".md", ".csv", ".json", ".py", ".toml", ".yaml", ".yml", ".log")
+# Written or renamed to without asking. Not .py: Python runs some by name alone (conftest, sitecustomize).
+PLAIN_SUFFIXES = (".txt", ".md", ".csv", ".json", ".toml", ".yaml", ".yml", ".log")
 MAX_COMMAND_LINES = 12
 # Characters that make a command look different from what it is: controls, bidi overrides, zero-width marks,
 # Unicode line separators, and a bare carriage return.
@@ -266,6 +267,11 @@ def asks_after_a_page(command: Command, task: str) -> bool:
     if command.kind == "open_app" and str(command.args.get("app", "")).lower() in KNOWN_APPS:
         return bool(path) and not (is_web_address(path) and site_named_by_user(path, task))
     return True
+
+
+# A folder whose name ends ".{id}" is shown by Explorer as that Windows page (All Tasks, Control Panel),
+# although its path looks like an ordinary one.
+PAGE_FOLDER = re.compile(r"\.\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", re.IGNORECASE)
 
 
 def denied_app(app: str) -> bool:
@@ -583,6 +589,8 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
 def _review_tool(command: Command, tainted: bool, task: str) -> Review:
     args = command.args
     read_first = "it has read files, a page or command output in this task, so it asks before doing anything"
+    if PAGE_FOLDER.search(f"{args.get('path') or ''} {args.get('command') or ''}"):
+        return _result(command, "deny", "R2", "a folder named like that turns into a Windows system page")
     match command.kind:
         case "system_info":
             if str(args.get("topic", "")) not in SYSTEM_TOPICS:

@@ -98,7 +98,7 @@ def test_a_lost_window_still_lists_the_others(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(windows, "open_windows", lambda apps, hwnd: [other])
     sent: list[p.UiaSnapshot] = []
     host = SimpleNamespace(
-        run_id=1, running=True, apps=("*",), target=1, acted=False,
+        run_id=1, running=True, apps=("*",), target=1, acted=False, saw_page=False,
         audit=SimpleNamespace(write=lambda *a, **k: None),
         unsure=SimpleNamespace(lines=lambda: []), link=SimpleNamespace(send=sent.append),
     )  # fmt: skip

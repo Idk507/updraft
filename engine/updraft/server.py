@@ -34,6 +34,7 @@ from updraft.speech import SpeechError, Transcriber
 MAX_STEPS = 40
 MAX_SAME = 3  # the same step this often in a row, with nothing changing on screen: stop
 MAX_DENIALS = 3
+MAX_PAGE = 6000  # characters of a page kept for later steps
 ALREADY_TYPED = "That text is already typed, so I stopped rather than type it twice."
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
@@ -110,6 +111,7 @@ class Session:
         self._acting: set[str] = set()  # cids of such steps
         self._seen: p.UiaSnapshot | None = None  # the look the last sent step was planned from
         self._changed: list[str] = []  # what that step changed on screen
+        self._pages: dict[int, str] = {}  # hwnd -> text of the last pages, mail or chats seen (INV-7)
         self._last: tuple[object, ...] | None = None  # the last sent step, to notice it going in circles
         self._queue: list[planner.Step] = []  # planned ahead by the model, not yet sent
         self._typed_into: tuple[tuple[str, str], str] | None = (
@@ -152,6 +154,7 @@ class Session:
                     self.history.append("The user stopped you to add the last line of the task: do that now.")
                 elif not resume:
                     self.task, self.history, self.tainted = text, [], False
+                    self._pages = {}
                     self.voice = source == "voice"
                     self.paged = self._acted = False
                     self._instant = instant.match(text)
@@ -161,6 +164,7 @@ class Session:
                 if self._active and not self._pending and (self._job is None or self._job.done()):
                     if self._acted and body.window.process.lower() in p.rules.PAGE_APPS:
                         self.paged = True
+                    self._remember(body)
                     self._changed = changes.describe(self._seen, body)
                     if self._changed not in ([], [changes.NOTHING]):
                         self._same = 0
@@ -242,6 +246,30 @@ class Session:
                 self._pending, self._quick, self._reply = {}, None, None
                 await self._finish("Something went wrong on my side, so I stopped this task.", failed=True)
 
+    def _remember(self, snapshot: p.UiaSnapshot) -> None:
+        """Keep what a page said, so it can still be copied once another app is in front."""
+        if snapshot.window.process.lower() not in p.rules.PAGE_APPS:
+            return
+        said = [e.name for e in snapshot.elements if e.type == "Text"]
+        said += [e.value for e in snapshot.elements if e.type == "Document" and e.value]
+        text = "\n".join(dict.fromkeys(said))[:MAX_PAGE]
+        if text:
+            self._pages.pop(snapshot.window.hwnd, None)  # newest last
+            self._pages[snapshot.window.hwnd] = text
+            while len(self._pages) > 2:
+                del self._pages[next(iter(self._pages))]
+
+    def _carried(self, snapshot: p.UiaSnapshot) -> str:
+        """The text of the latest page seen, for another app; using it makes tools ask. Never given while a
+        page is in front: it could ask for another page's text and read what is typed into it (INV-7)."""
+        if snapshot.window.process.lower() in p.rules.PAGE_APPS:
+            return ""
+        for hwnd in reversed(self._pages):
+            if hwnd != snapshot.window.hwnd:
+                self.paged = True
+                return self._pages[hwnd]
+        return ""
+
     def _queued(self, snapshot: p.UiaSnapshot) -> planner.Step | None:
         """The next planned-ahead step, aimed at the same control in this new look, or None (and no queue) if
         the screen is not what it was planned for, or the gate would not simply let it through."""
@@ -295,7 +323,13 @@ class Session:
             if step is None:
                 try:
                     step = await planner.next_step(
-                        self._model, task, self.history, snapshot, cid, self._changed
+                        self._model,
+                        task,
+                        self.history,
+                        snapshot,
+                        cid,
+                        self._changed,
+                        self._carried(snapshot),
                     )
                 except (ProviderError, planner.PlanError) as exc:
                     if generation == self._generation:

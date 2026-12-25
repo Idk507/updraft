@@ -157,6 +157,7 @@ class Controller(QObject):
         self.card: Approval | None = None  # the command on the Confirm card, until the card is answered
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self.paged = False  # this task worked in a browser, mail or chat window: tools now ask (INV-7)
+        self.saw_page = False  # a page was looked at: its text may be carried into the next app
         self.acted = False  # a step of this task has acted in a window or opened one
         self.before_open = 0  # the window in front when open_app was sent
         self.settings: SettingsDialog | None = None  # the open Settings window
@@ -337,7 +338,7 @@ class Controller(QObject):
             self.task = f"{self.task}\n{text}"
         elif not resume:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
-            self.paged = self.acted = False
+            self.paged = self.acted = self.saw_page = False
             self.receipts = Receipts()
             self.unsure.new_task()
         self.screen_changed = 0
@@ -398,6 +399,9 @@ class Controller(QObject):
             front = allowlist.foreground_window()
             if front is not None and front.pid == target.pid:
                 window = front  # a dialog of the same app is what should be planned against
+            if allowlist.is_control_panel(window):  # the folder window may have gone there since
+                self.snapshot_ready.emit(run, NO_APP.model_copy(update={"windows": others(window.hwnd)}), "")
+                return
             try:
                 snap = uia.snapshot(window.hwnd, window.title, window.process)
             except Exception as exc:
@@ -421,8 +425,10 @@ class Controller(QObject):
                 snapshot = snapshot.model_copy(update={"windows": windows.open_windows(self.apps, 0)})
         snapshot = snapshot.model_copy(update={"unsure": self.unsure.lines()})  # the planner looks first
         self.snapshot = snapshot
-        if self.acted and snapshot.window.process.lower() in rules.PAGE_APPS:
-            self.paged = True
+        in_page = snapshot.window.process.lower() in rules.PAGE_APPS
+        if (self.acted and in_page) or (self.saw_page and not in_page):
+            self.paged = True  # the engine may now carry that page's text along (INV-4)
+        self.saw_page = self.saw_page or in_page
         self.link.send(snapshot)
 
     # ---- messages from the engine -------------------------------------------------------------------
@@ -673,6 +679,8 @@ class Controller(QObject):
                 else:
                     # Here, after any card and any wait: is this still what was looked at?
                     front = allowlist.foreground_window()
+                    if front is not None and allowlist.is_control_panel(front):
+                        raise Precondition("that window now shows Control Panel, which is off limits")
                     element = uia.recheck(command, target.pid, front, allowlist.window_pid)
                     record()
                     hands = Executor(

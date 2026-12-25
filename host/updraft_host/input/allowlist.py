@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import queue
 import re
+import threading
+import time
 from collections.abc import Collection
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
+
+from updraft_protocol.rules import PAGE_FOLDER
 
 FIXTURE = "fixture"
 FIXTURE_TITLE = "Updraft Fixture"
@@ -81,6 +86,108 @@ def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collecti
 _VERSIONED = re.compile(r"(pythonw?\d[\d.]*w?|ubuntu\d+|py|pyw)\.exe")
 
 
+# Explorer also shows Control Panel. Its pages have many ids, so the other way round: of the places that are
+# not on a disk ("::{id}"), only these may be worked in.
+_PLACE_IDS = frozenset(
+    {
+        "20d04fe0-3aea-1069-a2d8-08002b30309d",  # This PC
+        "645ff040-5081-101b-9f08-00aa002f954e",  # Recycle Bin
+        "f874310e-b6b7-47dc-bc84-b9e6b38f5903",  # Home
+        "679f85cb-0220-4080-b29b-5540cc05aab6",  # Quick access
+        "e88865ea-0e1c-4e20-9aa6-edcd0212c87c",  # Gallery
+        "f02c1a0d-be21-4350-88b0-7367fc96ef3c",  # Network
+        "031e4825-7b94-4dc3-b131-e946b44c8dd5",  # Libraries
+        "018d5c66-4533-4307-9b53-224de2ed1fe6",  # OneDrive
+        "9343812e-1c37-4a49-a12e-4b2d810d956b",  # search results
+    }
+)
+_PLACE = re.compile(r"::\{([^}]*)\}?")
+# (hwnd, title) -> (when it was asked, off limits). Kept briefly: this is asked many times a second.
+_seen_folders: dict[tuple[int, str], tuple[float, bool]] = {}
+_KEPT_S = 0.25
+_ASK_S = 0.5
+
+
+def _read_locations(hwnd: int) -> list[str]:
+    from comtypes.client import CreateObject
+
+    windows = CreateObject("Shell.Application", dynamic=True).Windows()
+    found = []
+    for index in range(windows.Count):
+        try:
+            item = windows.Item(index)
+            theirs = item is None or int(item.HWND) != hwnd
+        except Exception:  # noqa: S112 - a window that is closing: not the one asked about
+            continue
+        if not theirs:  # one per tab
+            found.append(str(item.Document.Folder.Self.Path))
+    return found
+
+
+class _ShellAsker:
+    """Asks Explorer on its own thread. A hung Explorer costs one short wait, not one for every question, so
+    Stop stays usable (INV-3). The thread is a daemon: a call that never returns does not block exit."""
+
+    def __init__(self) -> None:
+        self._questions: queue.Queue[tuple[int, queue.Queue[list[str] | None]]] = queue.Queue()
+        self._busy = threading.Lock()  # held from asking until Explorer has answered
+        threading.Thread(target=self._serve, name="updraft-shell", daemon=True).start()
+
+    def _serve(self) -> None:
+        import comtypes
+
+        comtypes.CoInitialize()  # type: ignore[no-untyped-call]
+        while True:
+            hwnd, answer = self._questions.get()
+            try:
+                answer.put(_read_locations(hwnd))
+            except Exception:  # COM errors come in many types; all of them mean "not known"
+                answer.put(None)
+            finally:
+                self._busy.release()
+
+    def ask(self, hwnd: int) -> list[str] | None:
+        if not self._busy.acquire(blocking=False):
+            return None
+        answer: queue.Queue[list[str] | None] = queue.Queue(1)
+        self._questions.put((hwnd, answer))
+        try:
+            return answer.get(timeout=_ASK_S)
+        except queue.Empty:
+            return None
+
+
+@functools.cache
+def _asker() -> _ShellAsker:
+    return _ShellAsker()
+
+
+def _locations(hwnd: int) -> list[str] | None:
+    """What each tab of the folder window ``hwnd`` shows, or None if Explorer did not say."""
+    return _asker().ask(hwnd)
+
+
+def is_control_panel(window: TargetWindow) -> bool:
+    """A folder window that shows Control Panel or another of Windows' own pages, or that cannot be told
+    apart from one."""
+    if window_class(window.hwnd) != "CabinetWClass":
+        return False
+    key = (window.hwnd, window.title)
+    asked, panel = _seen_folders.get(key, (float("-inf"), False))
+    if time.monotonic() - asked > _KEPT_S:
+        found = _locations(window.hwnd)
+        if not found:
+            return True  # not remembered: a window that has just opened may answer the next time
+        if len(_seen_folders) > 200:
+            _seen_folders.clear()
+        panel = any(
+            PAGE_FOLDER.search(place) or any(x.lower() not in _PLACE_IDS for x in _PLACE.findall(place))
+            for place in found
+        )
+        _seen_folders[key] = (time.monotonic(), panel)
+    return panel
+
+
 def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
     process = window.process.lower()
     if not process:
@@ -91,6 +198,8 @@ def allowed(window: TargetWindow, apps: Collection[str]) -> bool:
         if entries & {FIXTURE, "*"}:
             return True
     if process in NEVER or _VERSIONED.fullmatch(process):
+        return False
+    if process == "explorer.exe" and is_control_panel(window):
         return False
     return "*" in entries or process in entries
 
