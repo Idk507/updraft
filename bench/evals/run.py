@@ -113,6 +113,9 @@ async def drive(case: Case, work: Path, model: Any) -> dict[str, Any]:
                 return validator.check(str(args.get("command", "")))
             case "write_file" | "make_folder":
                 return path_problem(work, str(args.get("path", "")))
+            case "list_folder":  # names only; the work folder itself, or a folder inside it
+                path = str(args.get("path") or "")
+                return path_problem(work, path) if path not in {"", "."} else None
             case kind:
                 return f"{kind} is never executed by the evals"
 
