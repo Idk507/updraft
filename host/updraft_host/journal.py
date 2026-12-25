@@ -40,6 +40,7 @@ _REPEATABLE_KINDS = frozenset(
         "switch_window",
         "wait",
         "compose_email",
+        "list_folder",
     }
 )
 _NAVIGATION_KEYS = frozenset(

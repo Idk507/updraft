@@ -94,6 +94,8 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words(opened, "with", _name(path)) if path else opened
         case "compose_email":
             return _words("open an email draft in", _name(str(args.get("service", ""))))
+        case "list_folder":
+            return _words("list folder", _name(path))
         case "wait":
             return "wait"
         case "switch_window":

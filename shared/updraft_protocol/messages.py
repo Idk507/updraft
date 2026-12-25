@@ -23,6 +23,7 @@ class SessionStart(_Body):
 class TextInput(_Body):
     type_name: ClassVar[str] = "text.input"
     text: str
+    follow_up: bool = False  # typed into the running task: it adds to it, and what was read still counts
     source: Literal["typed", "voice"] = "typed"  # spoken tasks get stricter rules and can never resume
 
 
@@ -83,7 +84,7 @@ Verdict = Literal["allow", "confirm", "deny"]
 CommandKind = Literal[
     "click", "double_click", "type", "press", "scroll", "done",
     "shell", "write_file", "make_folder", "open_app", "browse", "system_info",
-    "right_click", "hover", "switch_window", "wait", "compose_email",
+    "right_click", "hover", "switch_window", "wait", "compose_email", "list_folder",
 ]  # fmt: skip
 
 

@@ -35,6 +35,7 @@ COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
 APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
 MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
 MAX_OUTPUT = 4000
+MAX_LISTED = 60
 MAX_WRITTEN_BYTES = 5_000_000_000  # a command that ran without asking; large clones fit
 APPROVED_MAX_WRITTEN_BYTES = 10_000_000_000  # by one the user confirmed
 MIN_FREE_BYTES = 2_000_000_000  # below this much free space, a command that has written a lot is stopped
@@ -116,13 +117,47 @@ def _start_menu_shortcut(name: str) -> Path | None:
     """The Start menu entry with exactly this name. A near match could be a different app than the one the
     user read on the review card."""
     for var in ("ProgramData", "APPDATA"):
-        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        # The whole menu: some installers (Docker Desktop) put their entry beside Programs, not in it.
+        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu"
         if not root.is_dir():
             continue
         for link in root.rglob("*.lnk"):
             if link.stem.lower() == name:
                 return link
     return None
+
+
+def _store_app(name: str) -> str | None:
+    """The id of the Store app with exactly this name. Store apps have no shortcut file, only an entry in
+    Windows' own list; a packaged one has "!" in its id."""
+    shell = shutil.which("powershell")
+    if shell is None:
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv
+            [shell, "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+            capture_output=True, timeout=20, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    try:
+        found = json.loads(done.stdout.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    for app in found if isinstance(found, list) else [found]:
+        if str(app.get("Name", "")).lower() == name and "!" in str(app.get("AppID", "")):
+            return str(app["AppID"])
+    return None
+
+
+# Packages behind Store apps that are never opened, whatever they are called in the user's language.
+_DENIED_PACKAGES = re.compile(
+    r"WindowsTerminal|WindowsSubsystemForLinux|SUSE|Fedora|Alpine|QuickAssist|Claude|Anthropic|immersivecontrolpanel|SecHealthUI|PowerShell|Bitwarden|1Password|KeePass|Dashlane|"
+    r"LastPass|Enpass|NordPass|Keeper|Ubuntu|Debian|KaliLinux|openSUSE|PythonSoftware|Updraft",
+    re.IGNORECASE,
+)
 
 
 def _shortcut_target(link: Path) -> str:
@@ -189,7 +224,7 @@ class ToolRunner:
         args = command.args
         if command.kind == "open_app" and is_web_address(str(args.get("path") or "")):
             return ""  # an address, already judged by the rules
-        if command.kind in ("write_file", "make_folder", "open_app") and args.get("path"):
+        if command.kind in ("write_file", "make_folder", "open_app", "list_folder") and args.get("path"):
             try:
                 target = self.resolve(str(args["path"]))
             except (OSError, ValueError):
@@ -234,6 +269,8 @@ class ToolRunner:
                     return self._write(str(args["path"]), str(args.get("content", "")), approved)
                 case "open_app":
                     return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
+                case "list_folder":
+                    return redact(self._list(str(args.get("path") or ""), str(args.get("match") or "")))
                 case "wait":
                     until = time.monotonic() + float(args["seconds"])
                     while time.monotonic() < until:
@@ -253,6 +290,27 @@ class ToolRunner:
                     return _shorten(page)
         except (OSError, browser.BrowserError) as exc:
             raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _list(self, path: str, match: str) -> str:
+        """Newest first, so what was just downloaded is never cut off. Names, sizes and dates only."""
+        folder = self.resolve(path) if path else self.workspace
+        rows = []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if match.lower() in entry.name.lower():
+                    with contextlib.suppress(OSError):
+                        info = entry.stat()
+                        rows.append((info.st_mtime, entry.name, entry.is_dir(), info.st_size))
+        rows.sort(reverse=True)
+        lines = [
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  "
+            f"{'folder' if is_dir else _size(size)}  {name}"
+            for when, name, is_dir, size in rows[:MAX_LISTED]
+        ]
+        more = f"\n... and {len(rows) - MAX_LISTED} older ones" if len(rows) > MAX_LISTED else ""
+        return (
+            "\n".join(lines) + more if lines else "nothing there matches" if match else "the folder is empty"
+        )
 
     def _write(self, path: str, content: str, approved: bool) -> str:
         target = self.resolve(path)
@@ -310,7 +368,19 @@ class ToolRunner:
             return f"opened {app}" + (f" with {target}" if target else "")
         link = _start_menu_shortcut(app)
         if link is None:
-            raise Precondition(f"I could not find an app called {app!r} in the Start menu")
+            app_id = _store_app(app)
+            if app_id is None:
+                self.started = False
+                raise Precondition(
+                    f"I could not find an app called {app!r} in the Start menu. Try its full name there"
+                )
+            if _DENIED_PACKAGES.search(app_id) or not re.fullmatch(r"[\w.-]+![\w.-]+", app_id, re.ASCII):
+                self.started = False
+                raise DispatchRefused("denied", f"{app!r} is a program I never open")
+            self.check_running()  # the lookup takes a moment, and Stop may have come (INV-2)
+            explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
+            subprocess.Popen([str(explorer), f"shell:AppsFolder\\{app_id}"])  # noqa: S603 - checked id
+            return f"opened {app}"
         try:
             program = _shortcut_target(link)
         except Exception as exc:  # COM errors are not OSError; unchecked means not opened
@@ -318,6 +388,7 @@ class ToolRunner:
         if _denied_target(program):
             self.started = False  # nothing ran, so this step is not "unknown" afterwards
             raise DispatchRefused("denied", f"{link.stem!r} starts a program I never open")
+        self.check_running()
         os.startfile(link)  # noqa: S606 - the user confirmed this app by name
         return f"opened {link.stem}"
 

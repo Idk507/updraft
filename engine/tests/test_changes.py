@@ -107,3 +107,92 @@ async def test_inv9_the_letter_is_not_kept_or_shown_when_the_model_gives_no_desc
     await drive(session, sent, look())
     kept = json.dumps(list(session._pending.values())) + "".join(b.text for b in sent if isinstance(b, p.Say))
     assert "SALARY" not in kept and "Payslip" not in kept
+
+
+# ---- planned-ahead steps (ADR 0017) -----------------------------------------------------------------
+
+FORM = (("Edit", "To", ""), ("Edit", "Subject", ""), ("Edit", "Body", ""), ("Button", "Keep draft", None))
+
+
+def form_plan(*rest: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "type", "target": "e1", "text": "bob", "say": "Filling in", "then": list(rest)}
+
+
+SUBJECT = {"kind": "type", "target": "e2", "text": "lunch"}
+KEEP = {"kind": "click", "target": "e4"}
+DONE = {"kind": "done", "say": "ok"}
+
+
+def filled(**values: str) -> p.UiaSnapshot:
+    return look(*[(kind, name, values.get(name, value)) for kind, name, value in FORM])
+
+
+async def begin(*answers: dict[str, Any]) -> tuple[server.Session, list[Any]]:
+    session, sent = start(*answers)
+    await session.handle(p.TextInput(text="fill in bob, lunch and keep the draft"))
+    return session, sent
+
+
+async def step(session: server.Session, sent: list[Any], snap: p.UiaSnapshot) -> list[p.Command]:
+    """One look, and the host doing whatever it led to."""
+    commands = await drive(session, sent, snap)
+    for command in commands:
+        await session.handle(p.ActionResult(ref=command.cid, status="ok"))
+    return commands
+
+
+async def test_inv6_three_steps_use_one_model_call_and_each_has_its_own_look() -> None:
+    session, sent = await begin(form_plan(SUBJECT, KEEP), DONE)
+    first = await step(session, sent, filled().model_copy(update={"id": "look1"}))
+    second = await step(session, sent, filled(To="bob").model_copy(update={"id": "look2"}))
+    third = await step(session, sent, filled(To="bob", Subject="lunch").model_copy(update={"id": "look3"}))
+    steps = [first[-1], second[-1], third[-1]]
+    assert [s.kind for s in steps] == ["type", "type", "click"]
+    assert [s.observation for s in steps] == ["look1", "look2", "look3"]
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        look(*FORM, ("List", "Suggestions", None)),  # a list came up
+        look(*FORM[:1], *FORM[2:]),  # the next field left
+        filled(To="someone else"),  # the text is not what was typed
+        look(*[(k, n, "bob" if n == "To" else v) for k, n, v in FORM], hwnd=2),  # another window
+    ],
+)
+@pytest.mark.asyncio
+async def test_inv6_a_surprise_drops_the_planned_steps(after: p.UiaSnapshot) -> None:
+    session, sent = await begin(form_plan(SUBJECT, KEEP), DONE)
+    await step(session, sent, filled())
+    assert not any(c.kind == "type" for c in await step(session, sent, after))
+
+
+@pytest.mark.asyncio
+async def test_inv6_a_step_that_would_ask_is_planned_again() -> None:
+    send = (*FORM[:3], ("Button", "Send", None))
+    session, sent = await begin(form_plan(KEEP), DONE)
+    await step(session, sent, look(*send))
+    after = look(*[(k, n, "bob" if n == "To" else v) for k, n, v in send])
+    assert not any(c.kind == "click" for c in await step(session, sent, after))
+
+
+@pytest.mark.asyncio
+async def test_inv7_a_follow_up_keeps_what_was_read_and_done() -> None:
+    session, sent = await begin(form_plan(), DONE)
+    await step(session, sent, filled())
+    session.tainted = True
+    await session.handle(p.TextInput(text="use Ann instead", follow_up=True))
+    assert session.tainted and session.history and session.task is not None
+    assert session.task.endswith("\nuse Ann instead")
+    await session.handle(p.TextInput(text="a new task"))
+    assert not session.tainted and session.task == "a new task"
+
+
+@pytest.mark.asyncio
+async def test_inv7_by_voice_a_planned_step_still_asks_about_a_value_the_user_did_not_type() -> None:
+    session, sent = start(form_plan({"kind": "type", "target": "e2", "text": "pay bob@x.com"}), DONE)
+    await session.handle(p.TextInput(text="write to bob@x.com", source="voice"))
+    await step(session, sent, filled())
+    assert not any(
+        c.verdict == "allow" and c.kind == "type" for c in await step(session, sent, filled(To="bob"))
+    )

@@ -102,6 +102,7 @@ class Host:
         self.audit = AuditLog(directory)
         self.drive, self.running, self.starting, self.spoken, self.tainted = True, True, False, False, False
         self.acted, self.paged, self.apps = False, False, ()
+        self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.screen_changed = 0

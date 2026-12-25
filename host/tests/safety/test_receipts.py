@@ -45,6 +45,7 @@ class Host:
         self.drive = drive
         self.running, self.starting, self.spoken, self.tainted = True, False, False, False
         self.acted, self.paged, self.apps = False, False, ()
+        self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "make a note", ""
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
@@ -331,3 +332,26 @@ def test_inv10_exit_when_done_fails_when_not_every_step_succeeded(
     host.on_command(write())  # type: ignore[misc]
     host.complete()  # type: ignore[misc]
     assert exits == [failed]
+
+
+@pytest.mark.parametrize(("source", "adds"), [("typed", True), ("voice", False)])
+def test_inv7_typing_after_a_pause_keeps_what_was_read_and_voice_starts_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, adds: bool
+) -> None:
+    host = Host(tmp_path)
+    host.voice = SimpleNamespace(cancel=lambda: None)  # type: ignore[attr-defined]
+    host.settings, host.args = None, SimpleNamespace(mode="drive")  # type: ignore[attr-defined]
+    host.ensure_bar = lambda: True  # type: ignore[attr-defined]
+    host.shell.is_blocked = False
+    host.shell.release_bar_focus = lambda: None
+    begun: list[bool] = []
+    monkeypatch.setattr(host, "begin", lambda *a, follow_up=False: begun.append(follow_up), raising=False)
+    monkeypatch.setattr(main.QTimer, "singleShot", lambda _ms, job: job())
+    host.running, host.follow_up, host.task = False, True, "fill in the form"
+    host.tainted = host.paged = host.acted = True
+    before = host.receipts
+    host.on_task("use Ann instead", source)
+    assert begun == [adds] and not host.follow_up
+    assert (host.tainted, host.paged, host.acted) == (adds, adds, adds)
+    assert (host.receipts is before) is adds
+    assert host.task == ("fill in the form\nuse Ann instead" if adds else "use Ann instead")

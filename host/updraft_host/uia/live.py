@@ -333,6 +333,7 @@ class LiveUia:
         self._auto = auto
         self._controls: dict[str, tuple[Any, Identity, str | None]] = {}  # control, identity, value then
         self._focus: Identity | None = None
+        self._focus_value: str | None = None  # kept here only: Enter sends what is in the box
         self._observation = ""
         self._hwnd = 0
         self._enabled = True
@@ -356,6 +357,7 @@ class LiveUia:
                 break
             time.sleep(WARMUP_STEP)
         elements: list[Element] = []
+        in_focus: list[str | None] = []  # what the focused box held in this look, the one the gate judges
         for item in _choose(found):
             try:
                 eid = f"e{len(elements) + 1}"
@@ -367,7 +369,11 @@ class LiveUia:
                 continue
             elements.append(element)
             self._controls[eid] = (control, identity, whole)
+            if element.focused:
+                same = whole is None or "\u2026" in (element.value or "") or _short(whole) == element.value
+                in_focus.append(whole if same else "")  # changed between two reads: Enter is refused
         self._focus = self._focused(corner)
+        self._focus_value = in_focus[0] if in_focus else self._focused_value()
         self._hwnd, self._observation = hwnd, uuid.uuid4().hex
         return UiaSnapshot(
             id=self._observation,
@@ -420,6 +426,15 @@ class LiveUia:
         element = uia.ElementFromHandleBuildCache(hwnd, request)
         hidden |= under_passwords(element)
         return _Cached(library, element, frozenset(hidden))
+
+    def _focused_value(self) -> str | None:
+        try:
+            control = self._auto.GetFocusedControl()
+            if control is None or bool(control.IsPassword):
+                return None
+            return _value_of(control, _type_of(control))
+        except Exception:
+            return None
 
     def _focused(self, corner: tuple[int, int]) -> Identity | None:
         """The control with the keyboard focus, or None if that cannot be read."""
@@ -479,6 +494,9 @@ class LiveUia:
                 raise ScreenChanged("the keyboard focus cannot be read")
             if not self._focus.same_as(focus):
                 raise ScreenChanged("the keyboard focus moved since I looked")
+            if str(command.args.get("keys", "")).replace(" ", "").lower() == "enter":
+                if self._focused_value() != self._focus_value:  # an address the browser completed, say
+                    raise ScreenChanged("the text in the box changed since I looked")
             return None
         entry = self._controls.get(command.target or "")
         if entry is None:

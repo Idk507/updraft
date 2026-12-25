@@ -16,6 +16,7 @@ import contextlib
 import functools
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -65,7 +66,8 @@ OPEN_RETRY_MS = 500
 OPEN_RETRIES = 12  # with the first wait, an app gets about 8 s to show its window
 AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
 MAX_SCREEN_CHANGED = 3  # this many steps in a row refused because the screen did not hold still: stop
-TOOL_REVIEW_S = 30  # a terminal command takes longer to read than a button name
+REVIEW_S = 30  # a timeout ends the task, so there is time to look away and back
+REDIRECT_S = 3.0  # a click on the text box this soon after the mouse paused a task means "change it"
 NO_APP = p.UiaSnapshot(window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
 
 
@@ -139,6 +141,8 @@ class Controller(QObject):
         self.running = False
         self.starting = False  # a task was accepted and begins after SETTLE_MS
         self.task = ""
+        self.paused_at = -REDIRECT_S  # when the user's mouse last paused a task
+        self.follow_up = False  # the next thing typed adds to the paused task instead of replacing it
         self.spoken = False  # the current task came from the microphone
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
@@ -287,7 +291,12 @@ class Controller(QObject):
             print(f"updraft: {text}", flush=True)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.MouseButtonPress and not self.running:
+        if event.type() == QEvent.Type.MouseButtonPress:
+            # The mouse pauses a running task by itself only around a click or a key; here it always does.
+            if self.running and not self.review_pending():
+                self.interrupt("mouse", "Paused. Type what to change, or continue.")
+            if time.monotonic() - self.paused_at < REDIRECT_S:
+                self.follow_up = True  # until something is typed, however often the box is clicked
             with contextlib.suppress(ShellError):
                 self.shell.focus_bar()
         return False
@@ -322,7 +331,11 @@ class Controller(QObject):
         self.run_id += 1
         word = text.strip().strip(".!").lower()
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
-        if not resume:
+        follow_up = self.follow_up and source == "typed" and bool(self.task) and not resume
+        self.follow_up, self.paused_at = False, -REDIRECT_S
+        if follow_up:  # adds to the task: what it has read and done still counts (INV-7)
+            self.task = f"{self.task}\n{text}"
+        elif not resume:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
             self.paged = self.acted = False
             self.receipts = Receipts()
@@ -340,9 +353,9 @@ class Controller(QObject):
         self.message("Starting...")
         run = self.run_id
         self.starting = True
-        QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text, source))
+        QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text, source, follow_up=follow_up))
 
-    def begin(self, run: int, text: str, source: str) -> None:
+    def begin(self, run: int, text: str, source: str, *, follow_up: bool = False) -> None:
         if run != self.run_id:
             return
         self.starting = False
@@ -362,7 +375,7 @@ class Controller(QObject):
         self.running = True
         self.pending = {}
         self.snapshot, self.card = NO_APP, None  # a command planned for the last task finds nothing to act on
-        self.link.send(p.TextInput(text=text, source=source))  # type: ignore[arg-type]
+        self.link.send(p.TextInput(text=text, source=source, follow_up=follow_up))  # type: ignore[arg-type]
         self.take_snapshot()
 
     def take_snapshot(self) -> None:
@@ -507,9 +520,15 @@ class Controller(QObject):
             return
         self.guard.disarm()  # the user needs the mouse to answer
         self.audit.write("review.shown", "agent", cid=command.cid)
-        seconds = TOOL_REVIEW_S if command.kind in TOOL_KINDS else 8
+        seconds = REVIEW_S
         self.card = Approval(command)
         self.shell.request_review(summary, command.cid, seconds=seconds, reason=why)
+
+    def bring_back(self, check: Callable[[], None]) -> bool:
+        """Bring an open Calculator to the front. False if there is none, or Windows refuses."""
+        found = windows.open_windows(self.apps, 0)
+        calculator = next((w for w in found if w.process.lower() == "calculatorapp.exe"), None)
+        return calculator is not None and windows.focus(calculator.hwnd, check)
 
     def may_switch(self, chosen: p.OpenWindow) -> bool:
         """Whether that handle still is a window of the same app, and one we may act in."""
@@ -573,6 +592,14 @@ class Controller(QObject):
         ):  # what was in front before: the new window must differ from it
             front = allowlist.foreground_window()
             self.before_open = front.hwnd if front else 0
+        # Only Calculator: another app's open window can hold unsaved work.
+        reuse = (
+            command.kind == "open_app"
+            and str(command.args.get("app", "")).lower() == "calculator"
+            and re.search(r"\b(new|another|second|two)\b", self.task, re.IGNORECASE) is None
+        )
+        if reuse:
+            self.before_open = 0  # it may be the window in front already
         gate = self.shell.dispatch_gate()
         chosen = next((w for w in self.snapshot.windows if w.wid == command.target), None)
         audit, unsure = self.audit, self.unsure
@@ -615,7 +642,10 @@ class Controller(QObject):
                     report = functools.partial(self.progressed.emit, run)
                     runner = self.tools(gate.check_running, report)
                     record()
-                    output = runner.run(command, approved=approved)
+                    if reuse and self.bring_back(gate.check_running):
+                        output = "calculator was already open, so I used it. It may show earlier work"
+                    else:
+                        output = runner.run(command, approved=approved)
                 elif command.kind == "switch_window":
                     gate.check_running()
                     if chosen is None or not self.may_switch(chosen):
@@ -784,6 +814,8 @@ class Controller(QObject):
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
         was_running = self.running
+        if was_running and kind == "mouse":
+            self.paused_at = time.monotonic()
         self.run_id += 1
         self.starting = False
         self.running = False  # before anything that can re-enter through a signal

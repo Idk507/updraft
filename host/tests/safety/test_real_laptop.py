@@ -294,3 +294,176 @@ def test_inv8_a_never_list_window_is_not_switched_to(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(main.allowlist, "window_title", lambda hwnd: "")
     chosen = p.OpenWindow(wid="w1", hwnd=5, process="cmd.exe")
     assert not main.Controller.may_switch(SimpleNamespace(apps=("*",)), chosen)  # type: ignore[arg-type]
+
+
+# ---- fewer stops (ADR 0017) -------------------------------------------------------------------------
+
+
+def enter(task: str, value: str, name: str = "Search", box_y: int = 50, *, page: bool = True,
+          process: str = "chrome.exe", tainted: bool = False) -> str:  # fmt: skip
+    """Enter with the focus in one box. The page, when there is one, starts at y = 100."""
+    elements = [
+        p.Element(
+            eid="e1", type="Edit", name=name, value=value, bounds=(0, box_y, 99, box_y + 9), focused=True
+        )
+    ]
+    if page:
+        elements.append(p.Element(eid="e2", type="Document", name="Page", bounds=(0, 100, 900, 900)))
+    snap = p.UiaSnapshot(window=p.WindowInfo(hwnd=1, title="x", process=process), elements=elements)
+    command = p.Command(cid="c1", kind="press", args={"keys": "enter"})
+    return rules.review(command, snap, task, tainted=tainted).command.verdict
+
+
+def test_adr0017_enter_searches_for_the_users_own_words() -> None:
+    assert enter("search youtube for lofi beats", "lofi beats", box_y=200) == "allow"
+    assert enter("search for lofi beats", "lofi beats", name="Address and search bar") == "allow"
+    assert enter("open youtube", "youtube.com", name="Address and search bar") == "allow"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"value": "my secret notes"},  # not the user's words
+        {"value": "lofi beats", "tainted": True},
+        {"value": "lofi beats", "process": "slack.exe"},
+        {"value": "lofi beats", "name": "Address and search bar", "box_y": 200},  # a page's copy of the bar
+        {"value": "lofi beats", "name": "Message", "box_y": 200},
+        {"value": "lofi beats", "name": "Message", "box_y": 950},  # below the page
+        {"value": "lofi beats", "name": "Message", "page": False},
+        {"value": "evil.com/?q=lofi", "name": "Address and search bar"},
+        {"value": ""},
+    ],
+)
+def test_inv7_any_other_enter_asks(case: dict[str, Any]) -> None:
+    assert enter("search youtube for lofi beats", **case) == "confirm"
+
+
+def test_adr0017_searching_a_site_or_naming_an_app_in_short_is_enough() -> None:
+    assert verdict("open_app", "search YouTube for lofi", app="chrome", path="https://youtube.com") == "allow"
+    assert verdict("open_app", "open docker and show images", app="docker desktop") == "allow"
+    assert verdict("open_app", "open microsoft word", app="microsoft teams") == "confirm"
+    assert verdict("open_app", "the docker notes", app="docker desktop") == "confirm"
+
+
+def test_list_folder_is_quiet_only_in_the_users_folders() -> None:
+    assert verdict("list_folder", path="~/Downloads", match=".pdf") == "allow"
+    assert verdict("list_folder", path="") == "allow"
+    assert verdict("list_folder", path="C:/Windows") == "confirm"
+    assert verdict("list_folder", path="~/Downloads", tainted=True) == "confirm"
+
+
+def test_a_message_preview_does_not_make_opening_a_chat_ask_but_a_short_row_does() -> None:
+    def row(name: str) -> str:
+        snap = p.UiaSnapshot(
+            window=p.WindowInfo(hwnd=1, title="x", process="chrome.exe"),
+            elements=[p.Element(eid="e1", type="ListItem", name=name, bounds=(0, 0, 9, 9))],
+        )
+        return rules.review(p.Command(cid="c", kind="click", target="e1"), snap, "").command.verdict
+
+    assert row("Mom, yesterday 18:20, please send me the photos when you can") == "allow"
+    assert row("Delete") == "confirm"
+    assert row("Delete this conversation for everyone in the group") == "confirm"
+    assert row("Permanently delete this conversation for everyone") == "confirm"
+    assert row("Transfer $500 to savings account ending in 1234") == "confirm"
+
+
+def test_the_newest_files_are_listed_first(tmp_path: Path) -> None:
+    import os
+
+    for i in range(70):
+        (tmp_path / f"f{i:02}.pdf").write_text("x")
+        os.utime(tmp_path / f"f{i:02}.pdf", (1_700_000_000 + i * 60,) * 2)
+    (tmp_path / "note.txt").write_text("x")
+    runner = ToolRunner(tmp_path, lambda: None)
+    lines = runner._list("", ".pdf").splitlines()
+    assert lines[0].endswith("f69.pdf") and len(lines) == 61 and "10 older" in lines[-1]
+    assert runner._list("", "nothing") == "nothing there matches"
+
+
+def test_inv8_a_store_app_on_the_never_list_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from updraft_host import tools
+
+    started: list[Any] = []
+    monkeypatch.setattr(tools, "_start_menu_shortcut", lambda name: None)
+    monkeypatch.setattr(tools.subprocess, "Popen", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(tools, "_store_app", lambda name: "Microsoft.WindowsTerminal_8wek!App")
+    command = p.Command(cid="c", kind="open_app", args={"app": "my shell"}, verdict="allow")
+    with pytest.raises(tools.DispatchRefused):
+        ToolRunner(tmp_path, lambda: None).run(command, approved=True)
+    assert not started
+    monkeypatch.setattr(tools, "_store_app", lambda name: "5319275A.WhatsAppDesktop_cv1g!App")
+    ToolRunner(tmp_path, lambda: None).run(command, approved=True)
+    assert len(started) == 1
+
+
+def test_inv2_a_store_app_does_not_open_when_stop_came_during_the_lookup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from updraft_host import tools
+
+    stopped: list[bool] = []
+    started: list[Any] = []
+
+    def check() -> None:
+        if stopped:
+            raise tools.DispatchRefused("paused", "stopped")
+
+    def lookup(name: str) -> str:
+        stopped.append(True)
+        return "5319275A.WhatsAppDesktop_cv1g!App"
+
+    monkeypatch.setattr(tools, "_start_menu_shortcut", lambda name: None)
+    monkeypatch.setattr(tools, "_store_app", lookup)
+    monkeypatch.setattr(tools.subprocess, "Popen", lambda *a, **k: started.append(a))
+    command = p.Command(cid="c", kind="open_app", args={"app": "whatsapp"}, verdict="allow")
+    with pytest.raises(tools.DispatchRefused):
+        ToolRunner(tmp_path, check).run(command, approved=True)
+    assert not started
+
+
+@pytest.mark.parametrize(
+    "package",
+    ["MicrosoftCorporationII.WindowsSubsystemForLinux_8w!wsl", "MicrosoftCorporationII.QuickAssist_8w!App",
+     "46932SUSE.SLE15_x!sle", "Claude_pz!Claude"],
+)  # fmt: skip
+def test_inv8_more_store_apps_it_never_opens(package: str) -> None:
+    from updraft_host import tools
+
+    assert tools._DENIED_PACKAGES.search(package)
+
+
+def test_inv5_only_calculator_is_brought_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    focused: list[int] = []
+    monkeypatch.setattr(windows, "focus", lambda hwnd, check: focused.append(hwnd) or True)
+    host = SimpleNamespace(apps=("*",))
+    notes = p.OpenWindow(wid="w1", hwnd=5, process="notepad.exe")
+    monkeypatch.setattr(windows, "open_windows", lambda apps, hwnd: [notes])
+    assert not main.Controller.bring_back(host, lambda: None)  # type: ignore[arg-type]
+    calculator = p.OpenWindow(wid="w2", hwnd=6, process="CalculatorApp.exe")
+    monkeypatch.setattr(windows, "open_windows", lambda apps, hwnd: [notes, calculator])
+    assert main.Controller.bring_back(host, lambda: None)  # type: ignore[arg-type]
+    assert focused == [6]
+
+
+def test_inv12_a_click_on_the_text_box_pauses_the_task_and_is_remembered() -> None:
+    from PySide6.QtCore import QEvent
+
+    paused: list[str] = []
+    host = SimpleNamespace(
+        running=True, paused_at=-9.0, follow_up=False, review_pending=lambda: False,
+        shell=SimpleNamespace(focus_bar=lambda: None),
+    )  # fmt: skip
+
+    def interrupt(kind: str, text: str) -> None:
+        paused.append(kind)
+        host.running, host.paused_at = False, main.time.monotonic()
+
+    host.interrupt = interrupt
+    click = SimpleNamespace(type=lambda: QEvent.Type.MouseButtonPress)
+    main.Controller.eventFilter(host, None, click)  # type: ignore[arg-type]
+    assert paused == ["mouse"] and host.follow_up
+    host.paused_at = -99.0  # a second click, much later
+    main.Controller.eventFilter(host, None, click)  # type: ignore[arg-type]
+    assert paused == ["mouse"] and host.follow_up

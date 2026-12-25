@@ -15,7 +15,9 @@ import hmac
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,29 @@ def _button(command: p.Command, snapshot: p.UiaSnapshot) -> tuple[str, str] | No
     return (box.type, box.name) if command.kind == "click" and box else None
 
 
+def _controls(snapshot: p.UiaSnapshot) -> Counter[tuple[str, str]]:
+    return Counter((e.type, e.name) for e in snapshot.elements if e.type != "Text")
+
+
+def _may_be_followed(step: planner.Step, snapshot: p.UiaSnapshot) -> bool:
+    """After typing, or ticking a box, the screen should still be the one the next step was planned for."""
+    box = next((e for e in snapshot.elements if e.eid == step.command.target), None)
+    kind = step.command.kind
+    return kind == "type" or (kind == "click" and box is not None and box.type in {"CheckBox", "RadioButton"})
+
+
+def _ahead(step: planner.Step, snapshot: p.UiaSnapshot) -> list[planner.Step]:
+    """The planned-ahead steps that may run without asking the model again. Another click may only be last."""
+    kept: list[planner.Step] = []
+    before = step
+    for item in step.then:
+        if item.command.kind not in {"type", "click"} or not _may_be_followed(before, snapshot):
+            break
+        kept.append(item)
+        before = item
+    return kept
+
+
 def _menu(snapshot: p.UiaSnapshot) -> set[str]:
     return {e.name for e in snapshot.elements if e.type == "MenuItem"}
 
@@ -86,6 +111,11 @@ class Session:
         self._seen: p.UiaSnapshot | None = None  # the look the last sent step was planned from
         self._changed: list[str] = []  # what that step changed on screen
         self._last: tuple[object, ...] | None = None  # the last sent step, to notice it going in circles
+        self._queue: list[planner.Step] = []  # planned ahead by the model, not yet sent
+        self._typed_into: tuple[tuple[str, str], str] | None = (
+            None  # the box the last step typed in, and what
+        )
+        self._planned: p.UiaSnapshot | None = None  # the look the queue was planned from
         self._same = 0  # how often it was sent in a row without changing anything
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self._reading: set[str] = set()  # cids of commands whose output is untrusted text
@@ -108,15 +138,19 @@ class Session:
                 job = asyncio.create_task(self._transcribe(body))
                 self._listening.add(job)
                 job.add_done_callback(self._listening.discard)
-            case p.TextInput(text=text, source=source):
+            case p.TextInput(text=text, source=source, follow_up=follow_up):
                 self._cancel()
+                follow_up = follow_up and source == "typed" and self.task is not None
                 self._reading = set()  # cids start again at c1
                 self._typing, self._typed = {}, None
                 self._clicking, self._clicked = {}, None
                 self._acting, self._seen, self._last, self._same = set(), None, None, 0
                 word = text.strip().strip(".!").lower()
                 resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
-                if not resume:
+                if follow_up and not resume:  # what was read and done stays known (INV-7)
+                    self.task = f"{self.task}\n{text}"
+                    self.history.append("The user stopped you to add the last line of the task: do that now.")
+                elif not resume:
                     self.task, self.history, self.tainted = text, [], False
                     self.voice = source == "voice"
                     self.paged = self._acted = False
@@ -133,6 +167,8 @@ class Session:
                     self._job = asyncio.create_task(self._plan(body, self._generation))
             case p.ActionResult(ref=ref, status=status, error=error, output=output):
                 what = self._pending.pop(ref, None)
+                if status != "ok":
+                    self._queue = []
                 if what is not None:
                     typing = self._typing.pop(ref, None)
                     self._typed = typing if status == "ok" else None
@@ -184,7 +220,7 @@ class Session:
     def _cancel(self) -> None:
         self._generation += 1
         self._active = False
-        self._pending = {}
+        self._pending, self._queue = {}, []
         self._instant, self._quick, self._reply = None, None, None
         if self._job is not None and not self._job.done():
             self._job.cancel()
@@ -205,12 +241,44 @@ class Session:
                 self._pending, self._quick, self._reply = {}, None, None
                 await self._finish("Something went wrong on my side, so I stopped this task.", failed=True)
 
+    def _queued(self, snapshot: p.UiaSnapshot) -> planner.Step | None:
+        """The next planned-ahead step, aimed at the same control in this new look, or None (and no queue) if
+        the screen is not what it was planned for, or the gate would not simply let it through."""
+        queue, planned, last = self._queue, self._planned, self._seen
+        self._queue = []
+        if not queue or planned is None or last is None:
+            return None
+        if (planned.window.hwnd, planned.window.process) != (snapshot.window.hwnd, snapshot.window.process):
+            return None
+        now, then = _controls(snapshot), _controls(planned)
+        if now != _controls(last):  # a dialog, a menu or a list of suggestions came up, or something left
+            return None
+        if self._typed_into is not None:
+            key, text = self._typed_into
+            boxes = [e for e in snapshot.elements if (e.type, e.name) == key]
+            if len(boxes) != 1 or not (boxes[0].value or "").rstrip().endswith(text.rstrip()[-90:]):
+                return None  # the text went somewhere else, or was changed
+        box = next((e for e in planned.elements if e.eid == queue[0].command.target), None)
+        if box is None or not box.name.strip():
+            return None
+        key = (box.type, box.name)
+        if now[key] != 1 or then[key] != 1:
+            return None
+        eid = next(e.eid for e in snapshot.elements if (e.type, e.name) == key)
+        step = replace(queue[0], command=queue[0].command.model_copy(update={"target": eid}))
+        typed = "" if self.voice else self.task or ""
+        if gate.review(step.command, snapshot, typed, tainted=self.tainted).command.verdict != "allow":
+            return None
+        self._queue = queue[1:]
+        return step
+
     async def _plan_step(self, snapshot: p.UiaSnapshot, generation: int) -> None:
         task = self.task or ""
         if self._reply is not None:
             await self._finish(self._reply.outcome(snapshot))
             return
         quick, self._instant = self._instant, None  # the first look only
+        queued = self._queued(snapshot)
         repeated = reopened = False
         for _ in range(MAX_DENIALS):
             if self._steps >= MAX_STEPS:
@@ -220,6 +288,9 @@ class Session:
             cid = f"c{self._steps}"
             step = quick.step(snapshot, cid, spoken=self.voice) if quick else None
             asked, quick = quick if step else None, None  # a refusal goes to the model
+            if step is None and queued is not None:
+                step = replace(queued, command=queued.command.model_copy(update={"cid": cid}))
+            from_model, queued = step is None, None
             if step is None:
                 try:
                     step = await planner.next_step(
@@ -281,6 +352,13 @@ class Session:
                 )
                 return
             self._seen = snapshot
+            box = next((e for e in snapshot.elements if e.eid == command.target), None)
+            typed_text = str(command.args.get("text", ""))
+            self._typed_into = ((box.type, box.name), typed_text) if command.kind == "type" and box else None
+            if from_model:
+                self._queue = _ahead(step, snapshot) if command.verdict == "allow" else []
+                self._queue = self._queue if _may_be_followed(step, snapshot) else []
+                self._planned = snapshot
             if p.rules.works_in_an_app(command):
                 self._acting.add(command.cid)
             say = step.say

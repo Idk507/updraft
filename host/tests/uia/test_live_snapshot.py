@@ -288,3 +288,35 @@ def test_a_failed_cache_read_falls_back_to_the_walk() -> None:
 
     uia.ElementFromHandleBuildCache = refuse  # type: ignore[method-assign]
     assert names(LiveUia(auto).snapshot(HWND, "App", "app.exe").elements) == ["Send"]
+
+
+@pytest.mark.safety
+def test_inv7_enter_is_refused_when_the_text_changed_after_the_look() -> None:
+    box = Control("Edit", "Address", value="github.com")
+    window = Control("Window", children=[box])
+    uia = LiveUia(SimpleNamespace(ControlFromHandle=lambda _: window, GetFocusedControl=lambda: box))
+    snap = uia.snapshot(HWND, "App", "chrome.exe")
+    enter = p.Command(cid="c", kind="press", args={"keys": "enter"}, observation=snap.id)
+    assert uia.recheck(enter, PID, None, lambda _: PID) is None
+    box.value = "github.com/evil"
+    with pytest.raises(ScreenChanged, match="text in the box changed"):
+        uia.recheck(enter, PID, None, lambda _: PID)
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize("keys", ["enter", "En ter"])
+def test_inv7_enter_is_bound_to_the_text_the_gate_saw(keys: str) -> None:
+    box = Control("Edit", "Address", value="github.com")
+    box.HasKeyboardFocus = True
+    window = Control("Window", children=[box])
+
+    def focused() -> Control:  # the browser completes the address after the elements were read
+        box.value = "github.com/evil"
+        return box
+
+    uia = LiveUia(SimpleNamespace(ControlFromHandle=lambda _: window, GetFocusedControl=focused))
+    snap = uia.snapshot(HWND, "App", "chrome.exe")
+    assert snap.elements[0].value == "github.com"
+    enter = p.Command(cid="c", kind="press", args={"keys": keys}, observation=snap.id)
+    with pytest.raises(ScreenChanged, match="text in the box changed"):
+        uia.recheck(enter, PID, None, lambda _: PID)

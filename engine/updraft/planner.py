@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, get_args
 
 from updraft_protocol import Command, UiaSnapshot
@@ -27,6 +27,8 @@ Tools. Prefer these whenever they can do the job:
 - {"kind":"system_info","topic":"storage"}  why the disk is full: free space and the biggest folders in the
   user's profile. It cannot look inside a folder you name; for the files in one folder use shell.
   Read-only, no permission needed. After either report, answer with done, in plain words, with the numbers.
+- {"kind":"list_folder","path":"~/Downloads","match":".pdf"}  the newest 60 files and folders in one folder,
+  with sizes and dates. "match" is optional: only names containing it. Use it to find a file the user means
 - {"kind":"make_folder","path":"demo"}  create a folder in your work folder, or in the user's Desktop,
   Documents, Downloads, Pictures, Music or Videos folder (only when the user names it: ~/Desktop/demo)
 - {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file, or replace one (the
@@ -76,7 +78,13 @@ Finishing:
   Add "failed":true if you are giving up: the task, or part of it, was not done.
 
 Rules:
-- One action per reply. Paths are relative to your work folder. A file or folder the user names without
+- One action per reply, with one exception. To fill in several fields that are all in <screen> now, reply with
+  the first "type" and add the others in order:
+  {"kind":"type","target":"e3","text":"Bob","say":"Filling in the form",
+  "then":[{"kind":"type","target":"e4","text":"Lunch"},{"kind":"click","target":"e9"}]}
+  "then" may hold type steps, clicks on check boxes, and one other click as the very last. The rest is dropped
+  if the screen changes in between.
+- Paths are relative to your work folder. A file or folder the user names without
   saying where is in the work folder: write "notes.txt" or "reports/a.txt", never "~/notes.txt" or
   "~/Documents/notes.txt". Use ~/Desktop/... (or Documents, Downloads, Pictures, Music, Videos) only when
   the user names that folder.
@@ -106,6 +114,9 @@ Rules:
 _MARK = re.compile(r"</?think>|\{")
 
 
+MAX_AHEAD = 5  # steps the model may plan after the first one
+
+
 class PlanError(ValueError):
     pass
 
@@ -115,6 +126,7 @@ class Step:
     command: Command
     say: str
     failed: bool = False  # with done: the model gave up
+    then: tuple[Step, ...] = ()  # planned ahead; each still gets its own look and its own gate (INV-6)
 
 
 def render(
@@ -198,6 +210,18 @@ def _answer_object(answer: str) -> dict[str, Any]:
 
 def parse(answer: str, cid: str) -> Step:
     data = _answer_object(answer)
+    step = _step(data, cid)
+    ahead: list[Step] = []
+    more = data.get("then")
+    for item in more[:MAX_AHEAD] if isinstance(more, list) else []:
+        try:
+            ahead.append(_step(item, cid))
+        except (PlanError, AttributeError):  # a broken tail costs only the tail
+            break
+    return replace(step, then=tuple(ahead))
+
+
+def _step(data: dict[str, Any], cid: str) -> Step:
     kind: Any = data.get("kind")
     if kind not in get_args(CommandKind):
         raise PlanError(f"the model proposed an unknown action {kind!r}")
@@ -221,6 +245,8 @@ def parse(answer: str, cid: str) -> Step:
         args = {"app": str(data.get("app") or "").strip().lower(), "path": str(data.get("path") or "")}
     elif kind == "system_info":
         args = {"topic": str(data.get("topic") or "").strip().lower()}
+    elif kind == "list_folder":
+        args = {"path": str(data.get("path") or ""), "match": str(data.get("match") or "")}
     elif kind == "wait":
         try:
             args = {"seconds": max(1, min(10, int(data.get("seconds") or 2)))}

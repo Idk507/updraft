@@ -115,6 +115,7 @@ EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
 MAIL_SERVICES = frozenset({"gmail", "outlook"})
 MAX_EMAIL = 3000  # subject and body together: they travel in the address of the compose page
 MAX_WAIT_S = 10
+MAX_ROW_LABEL = 40
 CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n"})
 # INV-7: typed values that could become a URL, path, address, script or amount.
 RISKY_VALUES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -222,7 +223,17 @@ _ORDER: dict[Verdict, int] = {"allow": 0, "confirm": 1, "deny": 2}
 
 # Kinds the host's tool runner performs. They act on no control of a window.
 TOOLS = frozenset(
-    {"shell", "write_file", "make_folder", "open_app", "browse", "system_info", "compose_email", "wait"}
+    {
+        "shell",
+        "write_file",
+        "make_folder",
+        "open_app",
+        "browse",
+        "system_info",
+        "compose_email",
+        "wait",
+        "list_folder",
+    }
 )
 
 
@@ -378,7 +389,7 @@ _LISTING = re.compile(
 def taints(kind: str, args: dict[str, object]) -> bool:
     """True if the result of this command is text from outside that the planner will read (INV-7). A plain
     listing of the work folder and the few docker commands that print only names and progress do not count."""
-    if kind in {"browse", "system_info"}:
+    if kind in {"browse", "system_info", "list_folder"}:
         return True
     if kind == "shell":
         line = str(args.get("command", "")).strip()
@@ -436,8 +447,35 @@ def site_named_by_user(url: str, task: str) -> bool:
     if ending != "com" or len(label) <= 3:
         return False
     # "open youtube", "songs on spotify": the name is used as a place, not just any word of the task
-    place = rf"\b(?:open|visit|launch|go to|on|in|at|using|via|from)\s+(?:my\s+)?{re.escape(label)}(?!\w)"
+    verbs = "open|visit|launch|start|use|check|search|go to|on|in|at|using|via|from"
+    place = rf"\b(?:{verbs})\s+(?:my\s+)?{re.escape(label)}(?!\w)"
     return re.search(place, task, re.IGNORECASE) is not None
+
+
+_MAKERS = frozenset({"microsoft", "google", "adobe", "windows", "visual", "nvidia", "apple", "amazon"})
+
+
+def _app_named(app: str, task: str) -> bool:
+    """The user named this app, whole ("open docker desktop") or by how its name starts ("open docker")."""
+    first = app.split()[0] if app.split() else ""
+    start = rf"\b(?:open|launch|start|use|in|on|using)\s+(?:my\s+|the\s+)?{re.escape(first)}(?!\w)"
+    short = len(first) > 3 and first not in _MAKERS  # "microsoft word" does not name "microsoft teams"
+    return _named(app, task) or (short and re.search(start, task, re.IGNORECASE) is not None)
+
+
+def _enter_only_searches(focused: Element | None, snapshot: UiaSnapshot, task: str, tainted: bool) -> bool:
+    """Enter in a browser's address bar or a search box, when all it can send is the user's own words."""
+    if focused is None or tainted or snapshot.window.process.lower() not in BROWSERS:
+        return False
+    value = (focused.value or "").strip()
+    if focused.type not in {"Edit", "ComboBox"} or len(value) < 2 or " \u2026 " in value:
+        return False
+    pages = [e.bounds for e in snapshot.elements if e.type == "Document"]
+    if pages and all(focused.bounds[3] <= top for _, top, _, _ in pages):
+        # The address bar, by its place wholly above the page: a page can call its own box anything.
+        site = value if is_web_address(value) else f"https://{value}"
+        return _given(value, task) or site_named_by_user(site, task)
+    return _SEARCH_BOX.match(focused.name) is not None and _given(value, task)
 
 
 def _irreversible(name: str) -> bool:
@@ -495,6 +533,8 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
                 f"Open a draft in {args.get('service', '')} for you to look at. It is not sent.\n"
                 f"To: {args.get('to', '')}\nSubject: {args.get('subject', '')}\n\n{args.get('body', '')}"
             )
+        case "list_folder":
+            return f"List the files in {args.get('path') or 'the work folder'}"
         case "wait":
             return f"Wait {args.get('seconds', '')} seconds"
         case "switch_window":
@@ -601,7 +641,7 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 )
             if tainted and not is_web_address(path):
                 return _result(command, "confirm", "R2", read_first)
-            if app not in KNOWN_APPS and not _named(app, task):
+            if app not in KNOWN_APPS and not _app_named(app, task):
                 return _result(command, "confirm", "R2", f"{app!r} is an app you did not name")
             if _irreversible(app):  # "Uninstall X" is a Start menu entry too
                 return _result(command, "confirm", "R2", f"{app!r} may not be reversible")
@@ -622,6 +662,15 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             if path and (app not in {"vscode", "explorer"} or "." in re.split(r"[\\/]+", path)[-1]):
                 return _result(command, "confirm", "R2", "opening a file in an app can run it")
             return _result(command, "allow", "R1", "opening an app")
+        case "list_folder":
+            path = str(args.get("path") or "")
+            if STORED_SECRETS.search(path):
+                return _result(command, "deny", "R2", "Updraft's own settings are not something it may read")
+            if tainted:
+                return _result(command, "confirm", "R0", read_first)
+            if path and not (plain_relative(path) or user_folder_path(path)):
+                return _result(command, "confirm", "R0", "this is outside your own folders")
+            return _result(command, "allow", "R0", "listing names in one folder")
         case "wait":
             seconds = args.get("seconds")
             if not isinstance(seconds, int) or not 1 <= seconds <= MAX_WAIT_S:
@@ -693,6 +742,8 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", f"{keys} would activate {focused.name!r}")
         if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
             return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
+        if keys == "enter" and _enter_only_searches(focused, snapshot, task, tainted):
+            return _result(command, "allow", "R1", "a search or address in the user's own words")
         plain = snapshot.window.process.lower() in PLAIN_EDITORS and focused is not None
         plain = plain and focused is not None and focused.type == "Document"
         if keys == "enter" and focused is not None and (focused.type == "Edit" or not plain):
@@ -739,7 +790,11 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", f"{element.name!r} would run code")
         if process == "explorer.exe" and _go_button(element):
             return _result(command, "confirm", "R2", f"{element.name!r} can start a program")
-        if _irreversible(element.name):
+        # A long row of a list is a preview of a message or a file, not the label of what a click does.
+        # One that starts with such a word ("Transfer $500 to...") is a label however long it is.
+        row = element.type in {"ListItem", "TreeItem"} and len(element.name) > MAX_ROW_LABEL
+        preview = row and IRREVERSIBLE.match(re.sub(r"^\s*\w+ly\s+", "", element.name).strip()) is None
+        if _irreversible(element.name) and not preview:
             return _result(command, "confirm", "R2", f"{element.name!r} may not be reversible")
         if element.type == "MenuItem" and (
             MENU_RISK.match(element.name) or (process == "explorer.exe" and _MENU_OPEN.match(element.name))

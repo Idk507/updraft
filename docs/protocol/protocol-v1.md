@@ -119,6 +119,8 @@ Additive within v1.
   - `switch_window` (target: a `wid` of the latest snapshot): bring that window to the front and work in it.
   - `right_click` and `hover` (target: an element), bound to the snapshot like `click`.
   - `wait {seconds}` (1 to 10).
+  - `list_folder {path, match}`: the newest 60 names in one folder, with sizes and dates. Marks the task as having
+    read outside text.
   - `compose_email {service: gmail | outlook, to, subject, body}`: opens a filled-in draft page in the user's own
     Chrome. It never sends.
 - `open_app` with `app: chrome` takes an http(s) address as `path` and opens it in the user's own Chrome.
