@@ -300,12 +300,10 @@ def test_inv8_a_never_list_window_is_not_switched_to(monkeypatch: pytest.MonkeyP
 
 
 def enter(task: str, value: str, name: str = "Search", box_y: int = 50, *, page: bool = True,
-          process: str = "chrome.exe", tainted: bool = False) -> str:  # fmt: skip
+          process: str = "chrome.exe", tainted: bool = False, kind: str = "Edit") -> str:  # fmt: skip
     """Enter with the focus in one box. The page, when there is one, starts at y = 100."""
     elements = [
-        p.Element(
-            eid="e1", type="Edit", name=name, value=value, bounds=(0, box_y, 99, box_y + 9), focused=True
-        )
+        p.Element(eid="e1", type=kind, name=name, value=value, bounds=(0, box_y, 99, box_y + 9), focused=True)
     ]
     if page:
         elements.append(p.Element(eid="e2", type="Document", name="Page", bounds=(0, 100, 900, 900)))
@@ -318,6 +316,7 @@ def test_adr0017_enter_searches_for_the_users_own_words() -> None:
     assert enter("search youtube for lofi beats", "lofi beats", box_y=200) == "allow"
     assert enter("search for lofi beats", "lofi beats", name="Address and search bar") == "allow"
     assert enter("open youtube", "youtube.com", name="Address and search bar") == "allow"
+    assert enter("search youtube for lofi beats", "lofi beats", box_y=200, kind="ComboBox") == "allow"
 
 
 @pytest.mark.parametrize(
@@ -332,6 +331,9 @@ def test_adr0017_enter_searches_for_the_users_own_words() -> None:
         {"value": "lofi beats", "name": "Message", "page": False},
         {"value": "evil.com/?q=lofi", "name": "Address and search bar"},
         {"value": ""},
+        {"value": "my secret notes", "kind": "ComboBox"},
+        {"value": "lofi beats", "name": "Message", "box_y": 200, "kind": "ComboBox"},
+        {"value": "lofi beats", "kind": "Button"},
     ],
 )
 def test_inv7_any_other_enter_asks(case: dict[str, Any]) -> None:

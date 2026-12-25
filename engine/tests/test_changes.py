@@ -196,3 +196,9 @@ async def test_inv7_by_voice_a_planned_step_still_asks_about_a_value_the_user_di
     assert not any(
         c.verdict == "allow" and c.kind == "type" for c in await step(session, sent, filled(To="bob"))
     )
+
+
+def test_the_planner_is_told_the_date() -> None:
+    from datetime import date
+
+    assert date.today().isoformat() in planner.render("x", [], filled())[1]["content"]

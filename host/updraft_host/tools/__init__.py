@@ -27,7 +27,7 @@ from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, R
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser, system
+from updraft_host.tools import browser, folders, system
 from updraft_host.tools.job import Job
 
 KINDS = TOOLS
@@ -203,7 +203,20 @@ class ToolRunner:
     started: bool = field(default=False, init=False)  # True once anything may have had an effect (S4)
 
     def resolve(self, path: str) -> Path:
-        return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
+        path = folders.expand(path, self.places())
+        full = self.workspace / os.path.expandvars(os.path.expanduser(path))
+        # A network path is never inside our folders, and looking it up could hang on a server that is away.
+        return full if str(full).startswith("\\\\") else full.resolve()
+
+    def places(self) -> dict[str, Path]:
+        return folders.real(self.home or Path.home())
+
+    def located(self, line: str) -> str:
+        """A command as it will run, with the user's own folders where they really are."""
+        return folders.expand_line(line, self.places())
+
+    def left_behind(self, line: str) -> list[str]:
+        return folders.left_behind(line, self.places(), self.home or Path.home())
 
     def roots(self) -> list[Path]:
         """Where files may be created or replaced without asking: the work folder and the user's own folders,
@@ -214,6 +227,7 @@ class ToolRunner:
         places += [
             home / "OneDrive" / name for name in names
         ]  # not "OneDrive - <company>": that syncs to an employer
+        places += [place for place in self.places().values() if folders.is_private(place, home)]
         return [self.workspace.resolve(), *places]
 
     def inside(self, path: Path) -> bool:
@@ -224,6 +238,13 @@ class ToolRunner:
         args = command.args
         if command.kind == "open_app" and is_web_address(str(args.get("path") or "")):
             return ""  # an address, already judged by the rules
+        if command.kind == "shell":
+            named: list[str] = []
+            folders.expand_line(str(args.get("command", "")), self.places(), named.append)
+            home = self.home or Path.home()
+            real = [self.places()[name] for name in named]
+            if not all(folders.is_private(place, home) and self.inside(place.resolve()) for place in real):
+                return "that folder is shared or on a network, so others may see the change"
         if command.kind in ("write_file", "make_folder", "open_app", "list_folder") and args.get("path"):
             try:
                 target = self.resolve(str(args["path"]))
@@ -257,14 +278,14 @@ class ToolRunner:
                 case "shell":
                     # A command the user confirmed, or an everyday one such as a download, may take minutes.
                     return self._shell(
-                        str(args["command"]),
+                        self.located(str(args["command"])),
                         long=approved or command.reversibility == "R1",
                         max_written=self.approved_max_written if approved else self.max_written,
                     )
                 case "make_folder":
                     folder = self.resolve(str(args["path"]))
                     folder.mkdir(parents=True, exist_ok=True)
-                    return f"folder ready: {folder}"
+                    return f"folder ready: {folders.short(folder, self.places())}"
                 case "write_file":
                     return self._write(str(args["path"]), str(args.get("content", "")), approved)
                 case "open_app":
@@ -323,7 +344,7 @@ class ToolRunner:
         with target.open("w", encoding="utf-8", newline="") as file:
             file.write(content)
         note = f" (the old version is saved at {saved})" if saved else ""
-        return f"wrote {len(content)} characters to {target}{note}"
+        return f"wrote {len(content)} characters to {folders.short(target, self.places())}{note}"
 
     def _keep(self, target: Path) -> Path:
         """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older

@@ -57,11 +57,14 @@ PROCESS_OF = {"notepad": "notepad.exe", "paint": "mspaint.exe", "vscode": "code.
 
 def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collection[str]) -> bool:
     """Whether the window now in front is the one ``open_app`` was waiting for, and one we may act in. A known
-    app must be its own process; for any other, the window in front must have changed."""
+    app must be its own process; for any other, the window in front must have changed, or already be that of a
+    program with exactly this name (Docker Desktop.exe)."""
     if not allowed(window, apps):
         return False
     want = PROCESS_OF.get(app.lower())
-    return window.process.lower() == want if want else window.hwnd != before
+    if want:
+        return window.process.lower() == want
+    return window.hwnd != before or window.process.lower() == f"{app.lower()}.exe"
 
 
 # the same interpreters and Linux shells under their versioned names

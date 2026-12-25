@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Any, Protocol, get_args
 
 from updraft_protocol import Command, UiaSnapshot
@@ -70,7 +71,8 @@ Clicking and typing, only on controls listed in <screen>:
 - {"kind":"type","target":"e3","text":"Bob","clear":false}  it clicks the field itself first.
   Set "clear" to true only when text already in the field has to be replaced
 - {"kind":"press","keys":"enter"}  also escape, tab, ctrl+tab (next tab); in a browser ctrl+t (new tab),
-  ctrl+l (address bar), ctrl+f (find)
+  ctrl+l (address bar), ctrl+f (find). To go to another address or search the web, press ctrl+t first and type
+  in the empty address bar, rather than replacing the address that is there
 - {"kind":"scroll","target":"e3","amount":-3}
 
 Finishing:
@@ -171,7 +173,7 @@ def render(
         ).replace("<", "\\u003c")
         done += f"\n\nOther open windows:\n<windows>\n{listed}\n</windows>"
     user = (
-        f"<task>{task}</task>\n\nAlready done:\n{done}\n\n"
+        f"Today is {date.today():%A, %Y-%m-%d}.\n\n<task>{task}</task>\n\nAlready done:\n{done}\n\n"
         f"<screen window={json.dumps(snapshot.window.title)}>\n{screen}\n</screen>\n\nNext action:"
     )
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]

@@ -86,7 +86,9 @@ class Host:
             self.ran.append(command.kind)
             return ""
 
-        return SimpleNamespace(run=run, needs_review=lambda command: "")
+        return SimpleNamespace(
+            run=run, needs_review=lambda command: "", located=lambda line: line, left_behind=lambda line: []
+        )
 
     def log(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.audit.path.read_text(encoding="utf-8").splitlines()]

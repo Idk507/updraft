@@ -26,9 +26,18 @@ long list rows are not judged by a message preview, and a card waits 30 s instea
   text in the box changed since the look.
 - A change to a running task keeps what was read, so outside text still counts as outside text (INV-7).
 
+## After the cross-check (same day)
+
+A cross-verifier traced eight everyday requests. Fixed: `~/Desktop` and the other user folders now mean where Windows
+keeps them (OneDrive moves them); a card shows the real path; a folder on a network or a company's OneDrive asks.
+Search boxes listed as ComboBox count for Enter. Names with spaces may be quoted in everyday commands. The planner
+is told the date. An app already in front is recognised by its program name.
+
 ## Known limits
 
 - A page can call a message box "Search". Enter there could send the user's own words, and nothing else.
 - A long list row whose action word is not among its first words opens without a card, because it reads as a preview.
+- A command line with escapes, comments, curly quotes or here-strings is never rewritten, so there `~/Desktop` is the
+  old folder. Such a line always asks, and the card says so.
 - Voice tasks still ask, because a transcript does not count as the user's typed words.
 - Store apps on the never list are recognised by package name.

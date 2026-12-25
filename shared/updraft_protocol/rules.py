@@ -169,8 +169,14 @@ USER_FOLDER = re.compile(
     re.IGNORECASE,
 )
 _REF = r"[a-z0-9][a-z0-9._/-]{0,100}(?::[A-Za-z0-9._-]{1,128})?"  # a container image name
+_QUOTED = (  # the same in quotes, where a name may hold spaces. Nothing in it can expand or be a wildcard
+    r"(?:~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)"
+    r"(?:[\\/][A-Za-z0-9_][A-Za-z0-9_.,()&+ -]*)*"
+    r"|[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*)"
+)
 _ARG = (
-    r"(?:~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
+    rf"(?:'{_QUOTED}'|\"{_QUOTED}\""
+    r"|~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
     r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
 )  # a plain path: no options, no spaces, no drive letters
 # Everyday commands that run without a card. One command, literal spaces, no pipes, quotes or variables.
@@ -192,7 +198,7 @@ KNOWN_SAFE_COMMAND = re.compile(
     r"|Get-(?:Process|Service|ChildItem|Content|Item|Location|Date|Volume|PSDrive|ComputerInfo|Disk"
     r"|NetAdapter|NetIPAddress|Command|Help|Host|Uptime)"
     rf"(?:[ ]+(?:-?[A-Za-z0-9_.-][A-Za-z0-9_.\\/-]*|{_ARG}))*",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 # INV-9: ways a command can read the saved API key or Updraft's own settings. Refused outright, so there is no
 # card to approve by mistake. Second line of defence: the key is also kept out of every command's environment.
@@ -339,7 +345,7 @@ def _go_button(element: Element) -> bool:
 def _safe_paths(line: str) -> bool:
     """For a command that creates or moves files: every path it names is something plain. A moved or renamed
     file must not become a script, a module, a profile or a startup item, so both ends are checked."""
-    words = line.split()
+    words = [w.strip("'\"") for w in re.findall(r"'[^']*'|\"[^\"]*\"|\S+", line)]
     if words[0].lower() == "git":  # git clone <url> [folder]: only the folder is a path
         words = ["clone", *words[3:]] if len(words) > 3 else ["clone"]
     if words[0].lower() in {"move-item", "rename-item"}:  # the first plain word is what gets moved
@@ -351,6 +357,8 @@ def _safe_paths(line: str) -> bool:
         if word.startswith("-") or word.lower() in {"file", "directory"}:
             continue
         parts = [x for x in re.split(r"[\\/]+", word) if x not in {"", "~"}]
+        if any(x != x.strip().rstrip(".") for x in parts):
+            return False  # Windows drops such a space or dot, so the name would not be the one judged
         if any(x.startswith(".") or x.lower() in _WATCHED_FOLDERS for x in parts):
             return False
         last = parts[-1] if parts else ""
@@ -394,6 +402,8 @@ def taints(kind: str, args: dict[str, object]) -> bool:
     if kind == "shell":
         line = str(args.get("command", "")).strip()
         if _LISTING.fullmatch(line) and ".." not in line:
+            return False
+        if line.lower() == "get-date":
             return False
         if not DOCKER_QUIET.fullmatch(line):
             return True
@@ -740,10 +750,10 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
                 return _result(command, "confirm", "R2", "delete here can remove files or messages")
         if keys in {"enter", "space"} and focused is not None and _irreversible(focused.name):
             return _result(command, "confirm", "R2", f"{keys} would activate {focused.name!r}")
-        if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
-            return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
         if keys == "enter" and _enter_only_searches(focused, snapshot, task, tainted):
             return _result(command, "allow", "R1", "a search or address in the user's own words")
+        if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
+            return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
         plain = snapshot.window.process.lower() in PLAIN_EDITORS and focused is not None
         plain = plain and focused is not None and focused.type == "Document"
         if keys == "enter" and focused is not None and (focused.type == "Edit" or not plain):

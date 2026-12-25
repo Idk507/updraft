@@ -68,6 +68,8 @@ def test_inv8_after_opening_an_app_only_its_own_allowed_window_is_taken() -> Non
     assert not is_opened_window(other, "notepad", 1, anything)  # not up yet
     assert not is_opened_window(other, "calculator", 1, anything)  # nothing changed
     assert is_opened_window(other, "calculator", 2, anything)
+    docker = TargetWindow(1, 10, "Docker", "Docker Desktop.exe")
+    assert is_opened_window(docker, "docker desktop", 1, anything)  # it was already in front
     assert not is_opened_window(settings, "settings", 1, anything)  # denylisted
 
 

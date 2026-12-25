@@ -22,6 +22,9 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-25: a cross-check of eight everyday requests found `~/Desktop` and `~/Documents` pointing at the old
+  folders when OneDrive has moved them; fixed (`tools/folders.py`), with fewer needless cards. Evals 35/35.
+  Not tried live: any of this in the running app.
 - 2026-12-25: the owner delegated the open choices; a three-seat council settled them (ADR 0017). Built: up to 6
   steps per model call, Enter without a card for the user's own search words, Calculator reuse, changing a running
   task, `list_folder`, Start menu root and Store apps, 30 s cards. Screenshots: not built. Evals 34/35. Live: the

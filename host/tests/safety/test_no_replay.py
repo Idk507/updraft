@@ -90,7 +90,9 @@ def tools(host: seen.Host, *results: Exception | str) -> list[str]:
             raise result
         return result
 
-    host.tools = lambda *a: SimpleNamespace(run=run, needs_review=lambda command: "")  # type: ignore[attr-defined]
+    host.tools = lambda *a: SimpleNamespace(
+        run=run, needs_review=lambda command: "", located=lambda line: line, left_behind=lambda line: []
+    )  # type: ignore[attr-defined]
     return ran
 
 

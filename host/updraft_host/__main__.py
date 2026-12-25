@@ -503,6 +503,13 @@ class Controller(QObject):
             if path:
                 with contextlib.suppress(OSError, ValueError):
                     why += f"\nLocation: {self.tools().resolve(path)}"
+            line = str(command.args.get("command") or "")
+            if command.kind == "shell" and (moved := self.tools().left_behind(line)):
+                why += f"\nThis uses the old {' and '.join(moved)} folder, not the one OneDrive shows you."
+            if command.kind == "shell" and (located := self.tools().located(line)) != line:
+                why += "\nRuns as: " + " \u21b5 ".join(
+                    located.splitlines()
+                )  # one line: it is not our own words
         if not self.drive:
             note = " (needs your OK)" if command.verdict == "confirm" else ""
             text = " ".join(f"{summary[:600]} {why}".split())
