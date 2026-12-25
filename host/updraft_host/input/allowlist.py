@@ -55,6 +55,13 @@ class TargetWindow:
 PROCESS_OF = {"notepad": "notepad.exe", "paint": "mspaint.exe", "vscode": "code.exe", "chrome": "chrome.exe"}
 
 
+# Programs not named after the app, accepted when their window was already in front.
+ALSO_KNOWN = {
+    "whatsapp": {"whatsapp.root.exe"}, "word": {"winword.exe"}, "microsoft word": {"winword.exe"},
+    "edge": {"msedge.exe"}, "microsoft edge": {"msedge.exe"}, "excel": {"excel.exe"},
+}  # fmt: skip
+
+
 def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collection[str]) -> bool:
     """Whether the window now in front is the one ``open_app`` was waiting for, and one we may act in. A known
     app must be its own process; for any other, the window in front must have changed, or already be that of a
@@ -64,7 +71,10 @@ def is_opened_window(window: TargetWindow, app: str, before: int, apps: Collecti
     want = PROCESS_OF.get(app.lower())
     if want:
         return window.process.lower() == want
-    return window.hwnd != before or window.process.lower() == f"{app.lower()}.exe"
+    return window.hwnd != before or window.process.lower() in {
+        f"{app.lower()}.exe",
+        *ALSO_KNOWN.get(app.lower(), ()),
+    }
 
 
 # the same interpreters and Linux shells under their versioned names

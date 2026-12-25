@@ -39,7 +39,7 @@ class AuditLog:
             kind=command.kind,
             args=args,
             verdict=command.verdict,
-            target=None if element is None else {"type": element.type, "name": element.name},
+            target=None if element is None else {"type": element.type, "name": redact(element.name)[:200]},
             status=status,
             detail=detail,
             **extra,

@@ -29,7 +29,8 @@ Tools. Prefer these whenever they can do the job:
   user's profile. It cannot look inside a folder you name; for the files in one folder use shell.
   Read-only, no permission needed. After either report, answer with done, in plain words, with the numbers.
 - {"kind":"list_folder","path":"~/Downloads","match":".pdf"}  the newest 60 files and folders in one folder,
-  with sizes and dates. "match" is optional: only names containing it. Use it to find a file the user means
+  with sizes and dates. "match" is optional: only names containing it. Use it to find a file the user means.
+  Add "sort":"size" for largest first, folders counted with their contents: for "what takes up space"
 - {"kind":"make_folder","path":"demo"}  create a folder in your work folder, or in the user's Desktop,
   Documents, Downloads, Pictures, Music or Videos folder (only when the user names it: ~/Desktop/demo)
 - {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file, or replace one (the
@@ -70,7 +71,8 @@ Clicking and typing, only on controls listed in <screen>:
 - {"kind":"hover","target":"e3"}  point at a control without clicking, for menus and hints that open that way
 - {"kind":"type","target":"e3","text":"Bob","clear":false}  it clicks the field itself first.
   Set "clear" to true only when text already in the field has to be replaced
-- {"kind":"press","keys":"enter"}  also escape, tab, ctrl+tab (next tab); in a browser ctrl+t (new tab),
+- {"kind":"press","keys":"enter"}  also escape, tab, ctrl+tab (next tab), volumeup, volumedown,
+  volumemute (one step each; the reply's target is not needed); in a browser ctrl+t (new tab),
   ctrl+l (address bar), ctrl+f (find). To go to another address or search the web, press ctrl+t first and type
   in the empty address bar, rather than replacing the address that is there
 - {"kind":"scroll","target":"e3","amount":-3}
@@ -117,6 +119,7 @@ _MARK = re.compile(r"</?think>|\{")
 
 
 MAX_AHEAD = 5  # steps the model may plan after the first one
+SHORT_NAME, MAX_PARAGRAPHS = 200, 20_000  # characters
 
 
 class PlanError(ValueError):
@@ -135,8 +138,13 @@ def render(
     task: str, history: list[str], snapshot: UiaSnapshot, changed: list[str] | None = None
 ) -> list[dict[str, Any]]:
     lines = []
+    room = MAX_PARAGRAPHS  # of long paragraphs, so a wordy page cannot swell the prompt without limit
     for e in snapshot.elements:
-        parts = [e.eid, e.type, json.dumps(e.name)]
+        name = e.name
+        if len(name) > SHORT_NAME:
+            room -= len(name)
+            name = name if room >= 0 else f"{name[:SHORT_NAME]} \u2026"
+        parts = [e.eid, e.type, json.dumps(name)]
         if e.value is not None:
             parts.append(f"value={json.dumps(e.value)}")
         if not e.enabled:
@@ -249,6 +257,8 @@ def _step(data: dict[str, Any], cid: str) -> Step:
         args = {"topic": str(data.get("topic") or "").strip().lower()}
     elif kind == "list_folder":
         args = {"path": str(data.get("path") or ""), "match": str(data.get("match") or "")}
+        if data.get("sort") == "size":
+            args["sort"] = "size"
     elif kind == "wait":
         try:
             args = {"seconds": max(1, min(10, int(data.get("seconds") or 2)))}

@@ -33,6 +33,9 @@ keeps them (OneDrive moves them); a card shows the real path; a folder on a netw
 Search boxes listed as ComboBox count for Enter. Names with spaces may be quoted in everyday commands. The planner
 is told the date. An app already in front is recognised by its program name.
 
+Second pass: volume keys run without a card (reversible); typing within 15 s of clicking the box after a mouse pause
+or a cancelled card adds to the task, while Stop or Esc twice starts afresh; folder sizes never follow junctions.
+
 ## Known limits
 
 - A page can call a message box "Search". Enter there could send the user's own words, and nothing else.

@@ -36,6 +36,7 @@ APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take 
 MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
 MAX_OUTPUT = 4000
 MAX_LISTED = 60
+SIZING_LIMIT_S = 5.0  # counting what is inside folders stops here
 MAX_WRITTEN_BYTES = 5_000_000_000  # a command that ran without asking; large clones fit
 APPROVED_MAX_WRITTEN_BYTES = 10_000_000_000  # by one the user confirmed
 MIN_FREE_BYTES = 2_000_000_000  # below this much free space, a command that has written a lot is stopped
@@ -116,6 +117,7 @@ def _app_command(app: str) -> list[str] | None:
 def _start_menu_shortcut(name: str) -> Path | None:
     """The Start menu entry with exactly this name. A near match could be a different app than the one the
     user read on the review card."""
+    name = {"edge": "microsoft edge"}.get(name, name)
     for var in ("ProgramData", "APPDATA"):
         # The whole menu: some installers (Docker Desktop) put their entry beside Programs, not in it.
         root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu"
@@ -291,7 +293,13 @@ class ToolRunner:
                 case "open_app":
                     return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
                 case "list_folder":
-                    return redact(self._list(str(args.get("path") or ""), str(args.get("match") or "")))
+                    return redact(
+                        self._list(
+                            str(args.get("path") or ""),
+                            str(args.get("match") or ""),
+                            args.get("sort") == "size",
+                        )
+                    )
                 case "wait":
                     until = time.monotonic() + float(args["seconds"])
                     while time.monotonic() < until:
@@ -312,26 +320,61 @@ class ToolRunner:
         except (OSError, browser.BrowserError) as exc:
             raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
 
-    def _list(self, path: str, match: str) -> str:
-        """Newest first, so what was just downloaded is never cut off. Names, sizes and dates only."""
+    def _list(self, path: str, match: str, by_size: bool = False) -> str:
+        """Newest first, so what was just downloaded is never cut off, or largest first, folders counted with
+        what is in them. Names, sizes and dates only."""
         folder = self.resolve(path) if path else self.workspace
         rows = []
+        until = time.monotonic() + SIZING_LIMIT_S
         with os.scandir(folder) as entries:
             for entry in entries:
                 if match.lower() in entry.name.lower():
                     with contextlib.suppress(OSError):
                         info = entry.stat()
-                        rows.append((info.st_mtime, entry.name, entry.is_dir(), info.st_size))
-        rows.sort(reverse=True)
+                        is_dir, size = entry.is_dir(), info.st_size
+                        if by_size and is_dir:
+                            own = entry.stat(follow_symlinks=False)
+                            linked = getattr(own, "st_file_attributes", 0) & 0x400  # a junction or link
+                            size = 0 if linked else self._folder_size(entry.path, until)
+                        rows.append((info.st_mtime, entry.name, is_dir, size))
+        rows.sort(key=lambda r: r[3] if by_size else r[0], reverse=True)
+
+        def kind(is_dir: bool, size: int) -> str:
+            if not is_dir:
+                return _size(size)
+            return f"{_size(size)} folder" if by_size else "folder"
+
         lines = [
-            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  "
-            f"{'folder' if is_dir else _size(size)}  {name}"
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {name}"
             for when, name, is_dir, size in rows[:MAX_LISTED]
         ]
-        more = f"\n... and {len(rows) - MAX_LISTED} older ones" if len(rows) > MAX_LISTED else ""
+        rest = "smaller" if by_size else "older"
+        more = f"\n... and {len(rows) - MAX_LISTED} {rest} ones" if len(rows) > MAX_LISTED else ""
+        if by_size and time.monotonic() > until:
+            more += "\n(folder sizes are partial: counting them took too long)"
         return (
             "\n".join(lines) + more if lines else "nothing there matches" if match else "the folder is empty"
         )
+
+    def _folder_size(self, path: str, until: float) -> int:
+        """The bytes of the files under ``path``. Links and junctions are not followed."""
+        total, stack = 0, [path]
+        while stack and time.monotonic() < until:
+            self.check_running()
+            with contextlib.suppress(OSError), os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    self.check_running()
+                    if time.monotonic() >= until:
+                        break
+                    with contextlib.suppress(OSError):
+                        info = entry.stat(follow_symlinks=False)
+                        if getattr(info, "st_file_attributes", 0) & 0x400:  # a reparse point leads elsewhere
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += info.st_size
+        return total
 
     def _write(self, path: str, content: str, approved: bool) -> str:
         target = self.resolve(path)

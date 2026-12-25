@@ -50,7 +50,7 @@ from updraft_host.receipts import Outcome, Receipts, outcome_of
 from updraft_host.receipts import describe as describe_step
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
-from updraft_host.tools import ToolRunner
+from updraft_host.tools import ToolRunner, redact
 from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
 from updraft_host.ui.cursor import CursorState
@@ -67,7 +67,7 @@ OPEN_RETRIES = 12  # with the first wait, an app gets about 8 s to show its wind
 AFTER_OPEN_MS = 2500  # an app that was just opened needs longer to show its window
 MAX_SCREEN_CHANGED = 3  # this many steps in a row refused because the screen did not hold still: stop
 REVIEW_S = 30  # a timeout ends the task, so there is time to look away and back
-REDIRECT_S = 3.0  # a click on the text box this soon after the mouse paused a task means "change it"
+REDIRECT_S = 15.0  # a click on the text box this soon after the mouse paused a task means "change it"
 NO_APP = p.UiaSnapshot(window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
 
 
@@ -416,6 +416,9 @@ class Controller(QObject):
             self.target, snapshot = None, NO_APP
         if not snapshot.id:  # no app: still its own look, so each command says which one it was planned from
             snapshot = snapshot.model_copy(update={"id": uuid.uuid4().hex})
+        if not snapshot.window.hwnd and not snapshot.windows:  # so another window can still be chosen
+            with contextlib.suppress(OSError):
+                snapshot = snapshot.model_copy(update={"windows": windows.open_windows(self.apps, 0)})
         snapshot = snapshot.model_copy(update={"unsure": self.unsure.lines()})  # the planner looks first
         self.snapshot = snapshot
         if self.acted and snapshot.window.process.lower() in rules.PAGE_APPS:
@@ -487,7 +490,12 @@ class Controller(QObject):
             return
         command, reason = self.check(proposed)
         self.audit.write(
-            "verdict", "agent", cid=command.cid, kind=command.kind, verdict=command.verdict, reason=reason
+            "verdict",
+            "agent",
+            cid=command.cid,
+            kind=command.kind,
+            verdict=command.verdict,
+            reason=redact(reason)[:300],  # it can quote what a page calls a control
         )
         self.receipts.add(command, self.snapshot)
         if proposed.verdict == "deny":
@@ -795,8 +803,14 @@ class Controller(QObject):
         outcomes = {"user": Outcome.DECLINED, "timeout": Outcome.UNANSWERED}
         self.receipts.settle(cid, outcomes.get(reason, Outcome.NOT_RUN))
         self.link.send(p.ConfirmReply(ref=cid, decision="timeout" if reason == "timeout" else "cancel"))
-        why = "No answer, so I did not do it." if reason == "timeout" else "Cancelled. I did not do that."
+        why = (
+            "No answer, so I did not do it."
+            if reason == "timeout"
+            else "Cancelled. I did not do that. Type what to do instead."
+        )
         self.interrupt("stop_button", why)
+        if reason == "user":  # "no, do it this way" typed next adds to the task
+            self.paused_at = time.monotonic()
 
     # ---- ending -------------------------------------------------------------------------------------
 
@@ -820,6 +834,8 @@ class Controller(QObject):
         self.finish_exit(failed=failed)
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
+        if kind != "mouse":  # after Stop or Esc twice, what is typed next is a new task
+            self.paused_at, self.follow_up = -REDIRECT_S, False
         was_running = self.running
         if was_running and kind == "mouse":
             self.paused_at = time.monotonic()
@@ -839,7 +855,10 @@ class Controller(QObject):
             if self.receipts.worth_showing:
                 self.shell.bar.set_answer(self.receipts.answer(""))
             self.audit.write(
-                "interrupt", "user" if kind != "stop_button" else "agent", kind=kind, detail=text
+                "interrupt",
+                "user" if kind != "stop_button" else "agent",
+                kind=kind,
+                detail=redact(text)[:300],
             )
             self.finish_exit(failed=failed)
 

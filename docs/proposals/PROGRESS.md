@@ -22,6 +22,9 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-25: a second cross-check of eight more requests: longer paragraphs are read, typing after a cancelled card
+  adds to the task, volume keys, `list_folder` by size, "my calendar", "use Edge". Not tried live. Still open: page
+  text is not kept once another app (Word) is in front.
 - 2026-12-25: a cross-check of eight everyday requests found `~/Desktop` and `~/Documents` pointing at the old
   folders when OneDrive has moved them; fixed (`tools/folders.py`), with fewer needless cards. Evals 35/35.
   Not tried live: any of this in the running app.

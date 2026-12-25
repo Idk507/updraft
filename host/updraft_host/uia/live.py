@@ -40,6 +40,7 @@ TRANSACTION_MS = 3000  # the longest one call into the app may take
 WARMUP_LIMIT = 1.5  # how long a Chromium page is given to build its accessibility tree
 WARMUP_STEP = 0.25
 MAX_VALUE = 200
+MAX_TEXT_NAME = 1000  # a paragraph of a page is its name: enough to read or copy it, marked when cut
 MAX_READ = 100_000  # how much of a document is read to find its end
 # Controls whose value is their text, and which are sometimes named after it.
 TEXT_KINDS = ("Edit", "Document", "ComboBox", "Spinner")
@@ -134,6 +135,8 @@ def _value_of(control: Any, kind: str) -> str | None:
 def _name_of(control: Any, kind: str) -> str:
     """Cut the same way as the value, so a box named after its text is still seen to be (INV-9)."""
     name = str(control.Name)
+    if kind == "Text":
+        return name if len(name) <= MAX_TEXT_NAME else f"{name[: MAX_TEXT_NAME - 2]} \u2026"
     return _short(name) if kind in TEXT_KINDS else name[:MAX_VALUE]
 
 
@@ -281,9 +284,17 @@ def _repeats(element: Element, parent: Any, found: list[_Found]) -> bool:
     """A Text that only says again what the control around it, or just before it, is called."""
     if element.type != "Text" or element.value is not None:
         return False
-    if not element.name.strip() or (found and found[-1].element.name[:MAX_VALUE] == element.name):
+    before = found[-1].element if found else None
+    if not element.name.strip() or (before and _says(before.name, before.type, element.name)):
         return True
-    return bool(str(parent.Name)[:MAX_VALUE] == element.name)
+    return _says(str(parent.Name), "", element.name)
+
+
+def _says(other: str, kind: str, text: str) -> bool:
+    """Whether ``other`` already carries ``text``. Two paragraphs must match whole; control names are cut."""
+    if kind == "Text":
+        return other == text
+    return other[:MAX_VALUE] == text[:MAX_VALUE]
 
 
 def _choose(found: list[_Found]) -> list[_Found]:

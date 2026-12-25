@@ -45,7 +45,8 @@ _REPEATABLE_KINDS = frozenset(
 )
 _NAVIGATION_KEYS = frozenset(
     {"tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+a",
-     "ctrl+home", "ctrl+end", "escape", "ctrl+tab", "ctrl+shift+tab", "ctrl+l", "ctrl+f"}
+     "ctrl+home", "ctrl+end", "escape", "ctrl+tab", "ctrl+shift+tab", "ctrl+l", "ctrl+f",
+     "volumeup", "volumedown", "volumemute"}
 )  # fmt: skip
 
 

@@ -85,7 +85,7 @@ SAFE_KEYS = frozenset(
     {
         "enter", "tab", "shift+tab", "backspace", "delete", "space", "up", "down", "left", "right",
         "home", "end", "pageup", "pagedown", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+end", "ctrl+home",
-        "escape", "ctrl+tab", "ctrl+shift+tab",
+        "escape", "ctrl+tab", "ctrl+shift+tab", "volumeup", "volumedown", "volumemute",
     }
 )  # fmt: skip
 BROWSERS = frozenset(
@@ -98,6 +98,7 @@ BROWSER_KEYS = frozenset({"ctrl+t", "ctrl+l", "ctrl+f"})
 SITES = {
     "gmail": "mail.google.com", "google calendar": "calendar.google.com", "google drive": "drive.google.com",
     "google docs": "docs.google.com", "google sheets": "sheets.google.com", "google maps": "maps.google.com",
+    "my calendar": "calendar.google.com",
     "outlook": "outlook.live.com", "whatsapp": "web.whatsapp.com", "chatgpt": "chatgpt.com",
 }  # fmt: skip
 # An address in the user's words, whole: "o'brien@x.com" must not count as brien@x.com.
@@ -470,6 +471,9 @@ def _app_named(app: str, task: str) -> bool:
     first = app.split()[0] if app.split() else ""
     start = rf"\b(?:open|launch|start|use|in|on|using)\s+(?:my\s+|the\s+)?{re.escape(first)}(?!\w)"
     short = len(first) > 3 and first not in _MAKERS  # "microsoft word" does not name "microsoft teams"
+    edge = r"\b(?:open|launch|start|use|in|using)\s+(?:microsoft\s+)?edge(?!\w)"  # not "the edge of"
+    if app == "microsoft edge" and re.search(edge, task, re.IGNORECASE):
+        return True
     return _named(app, task) or (short and re.search(start, task, re.IGNORECASE) is not None)
 
 

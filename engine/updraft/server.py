@@ -194,6 +194,7 @@ class Session:
                     self.history.append(line)
             case p.ConfirmReply(ref=ref, decision=decision):
                 if ref in self._pending and decision != "approve":
+                    self.history.append(f"{self._pending[ref]} -> the user did not allow this")
                     self._cancel()
                     await self._send(p.Say(text="Cancelled. I did not do that."))
                     await self._send(p.State(state="Done", task=self.task))
