@@ -28,7 +28,7 @@ class AuditLog:
         self, command: Command, element: Element | None, status: str, detail: str = "", **extra: Any
     ) -> None:
         args = dict(command.args)
-        for private in ("text", "content"):
+        for private in ("text", "content", "subject", "body"):
             if private in args:
                 args[private] = f"<{len(str(args[private]))} characters>"
         args = {k: redact(v) if isinstance(v, str) else v for k, v in args.items()}

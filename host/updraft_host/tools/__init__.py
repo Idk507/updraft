@@ -22,7 +22,7 @@ from pathlib import Path, PureWindowsPath
 from typing import IO
 
 from updraft_protocol import Command
-from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE
+from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE, TOOLS, is_web_address
 
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
@@ -30,7 +30,7 @@ from updraft_host.input.gate import DispatchRefused
 from updraft_host.tools import browser, system
 from updraft_host.tools.job import Job
 
-KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse", "system_info"})
+KINDS = TOOLS
 COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
 APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
 MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
@@ -187,6 +187,8 @@ class ToolRunner:
     def needs_review(self, command: Command) -> str:
         """What only the disk can tell the rules: a reason to ask the user first, or ""."""
         args = command.args
+        if command.kind == "open_app" and is_web_address(str(args.get("path") or "")):
+            return ""  # an address, already judged by the rules
         if command.kind in ("write_file", "make_folder", "open_app") and args.get("path"):
             try:
                 target = self.resolve(str(args["path"]))
@@ -232,6 +234,16 @@ class ToolRunner:
                     return self._write(str(args["path"]), str(args.get("content", "")), approved)
                 case "open_app":
                     return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
+                case "wait":
+                    until = time.monotonic() + float(args["seconds"])
+                    while time.monotonic() < until:
+                        self.check_running()
+                        time.sleep(0.1)
+                    return ""
+                case "compose_email":
+                    fields = (str(args.get(k) or "") for k in ("to", "subject", "body"))
+                    browser.open_own(browser.compose_address(str(args["service"]), *fields))
+                    return "a draft is open in Chrome. It has not been sent"
                 case _:
                     url = str(args.get("url") or "")
                     if url:
@@ -280,10 +292,12 @@ class ToolRunner:
         return copy
 
     def _open(self, app: str, path: str) -> str:
-        target = str(self.resolve(path)) if path else ""
         if app == "chrome":
-            browser.open_window(target)
-            return "Chrome is open (Updraft's own profile, without your logins)"
+            if path and not is_web_address(path):
+                path = self.resolve(path).as_uri()
+            browser.open_own(path)
+            return "Chrome is open"
+        target = str(self.resolve(path)) if path else ""
         if app in KNOWN_APPS:
             argv = _app_command(app)
             if argv is None:

@@ -83,9 +83,22 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words("write file", _name(path))
         case "make_folder":
             return _words("create folder", _name(path))
+        case "open_app" if rules.is_web_address(path):
+            try:
+                site = urlsplit(path).hostname or ""
+            except ValueError:
+                site = ""
+            return _words("open", _name(site), "in Chrome")
         case "open_app":
             opened = _words("open app", _name(str(args.get("app", ""))))
             return _words(opened, "with", _name(path)) if path else opened
+        case "compose_email":
+            return _words("open an email draft in", _name(str(args.get("service", ""))))
+        case "wait":
+            return "wait"
+        case "switch_window":
+            window = next((w for w in snapshot.windows if w.wid == command.target), None)
+            return _words("switch to", _name(window.process) if window else "another window")
         case "browse":
             url = str(args.get("url") or "")
             if not url:
@@ -100,13 +113,18 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words("check the laptop's", topic if topic in rules.SYSTEM_TOPICS else "state")
         case "press":
             keys = str(args.get("keys", "")).lower().replace(" ", "")
-            known = keys in rules.SAFE_KEYS or keys in rules.CONFIRM_KEYS
+            known = keys in rules.SAFE_KEYS or keys in rules.CONFIRM_KEYS | rules.BROWSER_KEYS
             return f"press {keys}" if known else "press a key combination"
         case _:
             pass
-    verb = {"click": "click", "double_click": "double-click", "type": "type into", "scroll": "scroll"}.get(
-        command.kind, "act on"
-    )
+    verb = {
+        "click": "click",
+        "double_click": "double-click",
+        "right_click": "right-click",
+        "hover": "point at",
+        "type": "type into",
+        "scroll": "scroll",
+    }.get(command.kind, "act on")
     element = next((e for e in snapshot.elements if e.eid == command.target), None)
     if element is None:
         return f"{verb} an unknown control"

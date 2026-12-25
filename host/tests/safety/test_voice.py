@@ -211,6 +211,7 @@ def test_inv7_the_host_does_not_count_a_transcript_as_typed(spoken: bool, verdic
         task="open https://example.com",
         snapshot=NO_APP,
         tainted=False,
+        paged=False,
         tools=lambda: SimpleNamespace(needs_review=lambda command: ""),
     )
     command = p.Command(

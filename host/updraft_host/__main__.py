@@ -54,6 +54,7 @@ from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
 from updraft_host.ui.cursor import CursorState
 from updraft_host.ui.settings import SettingsDialog
+from updraft_host.uia import windows
 from updraft_host.uia.live import LiveUia, ScreenChanged
 from updraft_host.voice import Voice
 
@@ -151,6 +152,8 @@ class Controller(QObject):
         self.spent_cid = ""
         self.card: Approval | None = None  # the command on the Confirm card, until the card is answered
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
+        self.paged = False  # this task worked in a browser, mail or chat window: tools now ask (INV-7)
+        self.acted = False  # a step of this task has acted in a window or opened one
         self.before_open = 0  # the window in front when open_app was sent
         self.settings: SettingsDialog | None = None  # the open Settings window
         self.restart = False  # settings changed: start a new Updraft once this one has shut down
@@ -321,6 +324,7 @@ class Controller(QObject):
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
         if not resume:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
+            self.paged = self.acted = False
             self.receipts = Receipts()
             self.unsure.new_task()
         self.screen_changed = 0
@@ -365,11 +369,18 @@ class Controller(QObject):
         if not self.running:
             return
         run, target = self.run_id, self.target
-        if target is None:
-            self.snapshot_ready.emit(run, NO_APP, "")
-            return
+
+        def others(current: int) -> list[p.OpenWindow]:
+            try:
+                return windows.open_windows(self.apps, current)
+            except Exception as exc:  # the task can go on without the list
+                self.audit.write("windows.unreadable", "agent", detail=type(exc).__name__)
+                return []
 
         def job(uia: LiveUia) -> None:
+            if target is None:
+                self.snapshot_ready.emit(run, NO_APP.model_copy(update={"windows": others(0)}), "")
+                return
             window = target
             front = allowlist.foreground_window()
             if front is not None and front.pid == target.pid:
@@ -379,6 +390,7 @@ class Controller(QObject):
             except Exception as exc:
                 self.snapshot_ready.emit(run, None, f"{type(exc).__name__}: {exc}")
                 return
+            snap = snap.model_copy(update={"windows": others(window.hwnd)})
             self.snapshot_ready.emit(run, snap, "")
 
         self.worker.submit(job)
@@ -393,6 +405,8 @@ class Controller(QObject):
             snapshot = snapshot.model_copy(update={"id": uuid.uuid4().hex})
         snapshot = snapshot.model_copy(update={"unsure": self.unsure.lines()})  # the planner looks first
         self.snapshot = snapshot
+        if self.acted and snapshot.window.process.lower() in rules.PAGE_APPS:
+            self.paged = True
         self.link.send(snapshot)
 
     # ---- messages from the engine -------------------------------------------------------------------
@@ -419,7 +433,8 @@ class Controller(QObject):
     def check(self, command: p.Command) -> tuple[p.Command, str]:
         """The host's own verdict (INV-4). The engine's can make it stricter, never looser."""
         typed = "" if self.spoken else self.task  # a transcript never counts as something the user typed
-        review = rules.review(command, self.snapshot, typed, tainted=self.tainted)
+        tainted = self.tainted or (self.paged and rules.asks_after_a_page(command, typed))
+        review = rules.review(command, self.snapshot, typed, tainted=tainted)
         verdict = rules.stricter(command.verdict, review.command.verdict)
         reason = review.reason
         if command.kind in TOOL_KINDS and verdict == "allow":
@@ -496,6 +511,14 @@ class Controller(QObject):
         self.card = Approval(command)
         self.shell.request_review(summary, command.cid, seconds=seconds, reason=why)
 
+    def may_switch(self, chosen: p.OpenWindow) -> bool:
+        """Whether that handle still is a window of the same app, and one we may act in."""
+        pid = allowlist.window_pid(chosen.hwnd)  # Windows reuses handles
+        if pid is None or pid == os.getpid() or allowlist.process_name(pid) != chosen.process:
+            return False
+        title = allowlist.window_title(chosen.hwnd)
+        return allowlist.allowed(allowlist.TargetWindow(chosen.hwnd, pid, title, chosen.process), self.apps)
+
     def tools(
         self,
         check_running: Callable[[], None] = lambda: None,
@@ -544,10 +567,14 @@ class Controller(QObject):
                 self.interrupt("stop_button", str(exc))
                 return
         run, target = self.run_id, self.target
-        if command.kind == "open_app":  # what was in front before: the new window must differ from it
+        if command.kind in (
+            "open_app",
+            "compose_email",
+        ):  # what was in front before: the new window must differ from it
             front = allowlist.foreground_window()
             self.before_open = front.hwnd if front else 0
         gate = self.shell.dispatch_gate()
+        chosen = next((w for w in self.snapshot.windows if w.wid == command.target), None)
         audit, unsure = self.audit, self.unsure
         mark = journal.fingerprint(command, self.snapshot)
         what = describe_step(command, self.snapshot)
@@ -589,6 +616,13 @@ class Controller(QObject):
                     runner = self.tools(gate.check_running, report)
                     record()
                     output = runner.run(command, approved=approved)
+                elif command.kind == "switch_window":
+                    gate.check_running()
+                    if chosen is None or not self.may_switch(chosen):
+                        raise Precondition("that window is gone")
+                    record()
+                    if not windows.focus(chosen.hwnd, gate.check_running):
+                        raise Precondition("Windows did not let me bring that window to the front")
                 elif target is None:
                     raise Precondition("no app is open for clicking or typing")
                 else:
@@ -628,6 +662,7 @@ class Controller(QObject):
             audit.command(command, element, status, detail, **record_of)
             self.executed.emit(run, command, status, detail, output, changed)
 
+        self.acted = self.acted or rules.works_in_an_app(command)
         self.receipts.dispatched(command.cid)
         self.worker.submit(job)
 
@@ -661,7 +696,12 @@ class Controller(QObject):
                 f"I stopped: {MAX_SCREEN_CHANGED} times in a row I did not do the step, because {changed}.",
             )
             return
-        opened = command.kind == "open_app" and status == "ok"
+        if command.kind == "switch_window" and status == "ok":
+            front = allowlist.foreground_window()  # something else may have come up in the meantime
+            wanted = next((w.hwnd for w in self.snapshot.windows if w.wid == command.target), 0)
+            same = front is not None and front.hwnd == wanted and allowlist.allowed(front, self.apps)
+            self.target = front if same else None
+        opened = command.kind in ("open_app", "compose_email") and status == "ok"
 
         before = self.before_open
 
@@ -670,7 +710,7 @@ class Controller(QObject):
                 return
             if opened:  # plan against what just opened, waiting for it to come up
                 window = allowlist.foreground_window()
-                app = str(command.args.get("app", ""))
+                app = str(command.args.get("app", "chrome"))
                 found = (
                     window is not None
                     and window.pid != os.getpid()

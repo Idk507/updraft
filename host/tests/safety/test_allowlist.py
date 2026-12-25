@@ -104,7 +104,7 @@ def desk(monkeypatch: pytest.MonkeyPatch) -> FakeDesktop:
     monkeypatch.setattr(allowlist, "process_name", lambda pid: NAMES.get(pid, ""))
     monkeypatch.setattr(allowlist, "_core_windows", fake.cores_of)
     monkeypatch.setattr(allowlist, "_foreground_hwnd", lambda: fake.front)
-    monkeypatch.setattr(allowlist, "_window_title", lambda hwnd: "Title")
+    monkeypatch.setattr(allowlist, "window_title", lambda hwnd: "Title")
     return fake
 
 

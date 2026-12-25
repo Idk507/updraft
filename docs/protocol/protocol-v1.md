@@ -108,3 +108,18 @@ Additive within v1.
   again. The strings hold control names, which are untrusted data (INV-7), and never typed text.
 - `action.result.error` starts with `unfinished: ` when a step was cut off after it started (time, output or
   disk limit). The status stays `precondition_failed`.
+
+## Additions for working across the laptop (2026-12-25, ADR 0016)
+
+Additive within v1.
+
+- `uia.snapshot` gains `windows` (list, default empty): the other open windows the agent may switch to, each
+  `{wid, hwnd, process, title}`. `title` is filled only when one app has several windows. Untrusted data (INV-7).
+- `actions.commands[].kind` gains:
+  - `switch_window` (target: a `wid` of the latest snapshot): bring that window to the front and work in it.
+  - `right_click` and `hover` (target: an element), bound to the snapshot like `click`.
+  - `wait {seconds}` (1 to 10).
+  - `compose_email {service: gmail | outlook, to, subject, body}`: opens a filled-in draft page in the user's own
+    Chrome. It never sends.
+- `open_app` with `app: chrome` takes an http(s) address as `path` and opens it in the user's own Chrome.
+- `press` accepts `escape`, `ctrl+tab`, `ctrl+shift+tab`, and in a browser `ctrl+t`, `ctrl+l`, `ctrl+f`.

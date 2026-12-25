@@ -22,6 +22,12 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-25: the owner found Updraft too limited next to Skydive and Freefall, and set sandboxing aside: it has to
+  work on the real laptop. ADR 0016 built: own Chrome with logins, switching between open windows, email drafts,
+  right click, hover, wait, tab keys, a "what changed" report after each step, 40 steps, and a page reader that sees
+  deep web pages (a mail form was invisible before). Left for the owner: screenshots, several actions per turn.
+  Evals 35/35. Live, in a throwaway Chrome profile on a local test page: a three-field form filled and sent in one go,
+  and a task over Chrome, Calculator and back to Chrome. Not tried: Gmail, or any page with the owner's logins.
 - 2026-12-22: the owner decided a plain listing of the work folder no longer marks a task as read-outside-text.
 - 2026-12-22: scope controls S3 and S4 built and review fixes made; Store apps judged by the app inside the frame
   (Settings was not blocked before); offline R3 parts, not wired in; ADR 0014 and 0015 proposed. None tried live.

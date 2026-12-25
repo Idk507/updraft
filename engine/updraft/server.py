@@ -24,12 +24,13 @@ import updraft_protocol as p
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
-from updraft import instant, planner
+from updraft import changes, instant, planner
 from updraft.providers.nim import NimClient, ProviderError, load_lane
 from updraft.safety import gate
 from updraft.speech import SpeechError, Transcriber
 
-MAX_STEPS = 15
+MAX_STEPS = 40
+MAX_SAME = 3  # the same step this often in a row, with nothing changing on screen: stop
 MAX_DENIALS = 3
 ALREADY_TYPED = "That text is already typed, so I stopped rather than type it twice."
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
@@ -41,7 +42,9 @@ def _recall(say: str, command: p.Command) -> str:
     """One history line: the model's words and what was really run, so it does not repeat it blindly."""
     # never what was written or typed: a password would be repeated in every later prompt (INV-9)
     args = {
-        k: v[:200] for k, v in command.args.items() if isinstance(v, str) and k not in ("content", "text")
+        k: v[:200]
+        for k, v in command.args.items()
+        if isinstance(v, str) and k not in ("content", "text", "body", "subject")
     }
     shown = json.dumps(args, ensure_ascii=False).replace("<", "\\u003c")  # cannot form a tag
     return f"{say} [{command.kind} {shown}]"
@@ -77,6 +80,13 @@ class Session:
         self.voice = False  # the current task was spoken: nothing in it counts as typed by the user (INV-7)
         self.task: str | None = None
         self.history: list[str] = []
+        self.paged = False  # this task worked in a browser, mail or chat window: tools now ask (INV-7)
+        self._acted = False  # a step of this task has acted in a window or opened one
+        self._acting: set[str] = set()  # cids of such steps
+        self._seen: p.UiaSnapshot | None = None  # the look the last sent step was planned from
+        self._changed: list[str] = []  # what that step changed on screen
+        self._last: tuple[object, ...] | None = None  # the last sent step, to notice it going in circles
+        self._same = 0  # how often it was sent in a row without changing anything
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self._reading: set[str] = set()  # cids of commands whose output is untrusted text
         self._active = False
@@ -103,16 +113,23 @@ class Session:
                 self._reading = set()  # cids start again at c1
                 self._typing, self._typed = {}, None
                 self._clicking, self._clicked = {}, None
+                self._acting, self._seen, self._last, self._same = set(), None, None, 0
                 word = text.strip().strip(".!").lower()
                 resume = source == "typed" and word in {"continue", "resume"} and self.task  # never by voice
                 if not resume:
                     self.task, self.history, self.tainted = text, [], False
                     self.voice = source == "voice"
+                    self.paged = self._acted = False
                     self._instant = instant.match(text)
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
             case p.UiaSnapshot():
                 if self._active and not self._pending and (self._job is None or self._job.done()):
+                    if self._acted and body.window.process.lower() in p.rules.PAGE_APPS:
+                        self.paged = True
+                    self._changed = changes.describe(self._seen, body)
+                    if self._changed not in ([], [changes.NOTHING]):
+                        self._same = 0
                     self._job = asyncio.create_task(self._plan(body, self._generation))
             case p.ActionResult(ref=ref, status=status, error=error, output=output):
                 what = self._pending.pop(ref, None)
@@ -121,6 +138,8 @@ class Session:
                     self._typed = typing if status == "ok" else None
                     clicked = self._clicking.pop(ref, None)
                     self._clicked = clicked if status == "ok" else None
+                if ref in self._acting and status != "blocked":
+                    self._acted = True  # also after a failure: it may have got part of the way
                 if what is not None and self._quick is not None and ref == self._quick[0]:
                     # Not ok: nothing is set, so the next look goes to the model, which reads why.
                     self._reply = self._quick[1] if status == "ok" else None
@@ -203,7 +222,9 @@ class Session:
             asked, quick = quick if step else None, None  # a refusal goes to the model
             if step is None:
                 try:
-                    step = await planner.next_step(self._model, task, self.history, snapshot, cid)
+                    step = await planner.next_step(
+                        self._model, task, self.history, snapshot, cid, self._changed
+                    )
                 except (ProviderError, planner.PlanError) as exc:
                     if generation == self._generation:
                         await self._finish(f"I could not plan the next step: {exc}", failed=True)
@@ -212,7 +233,8 @@ class Session:
                 return  # the user interrupted or started something else while the model was thinking
             # Rules let a few things through when the user typed them themselves. A transcript is not typing.
             typed = "" if self.voice else task
-            review = gate.review(step.command, snapshot, typed, tainted=self.tainted)
+            tainted = self.tainted or (self.paged and p.rules.asks_after_a_page(step.command, typed))
+            review = gate.review(step.command, snapshot, typed, tainted=tainted)
             # Which look at the screen this was planned from: the host runs it on that one or not at all.
             command = review.command.model_copy(update={"observation": snapshot.id})
             if p.rules.taints(command.kind, command.args):
@@ -248,9 +270,25 @@ class Session:
                         f"{', '.join(items)}) and a second click would close it. Click one of its items."
                     )
                     continue
+            what = next((e.name for e in snapshot.elements if e.eid == command.target), "")
+            this = (command.kind, json.dumps(command.args, sort_keys=True), what)
+            # Zero again whenever the screen changed (see handle), so this counts only steps without effect.
+            self._same = self._same + 1 if this == self._last else 1
+            self._last = this
+            if self._same > MAX_SAME:
+                await self._finish(
+                    "I kept trying the same step and nothing changed, so I stopped.", failed=True
+                )
+                return
+            self._seen = snapshot
+            if p.rules.works_in_an_app(command):
+                self._acting.add(command.cid)
             say = step.say
             if say == command.kind:  # the model left out its description: use the real command instead
-                say = " ".join(gate.describe(command, snapshot).split())[:200]
+                what_runs = gate.describe(command, snapshot)
+                if command.kind == "compose_email":  # the rest is the letter itself (INV-9)
+                    what_runs = what_runs.partition("\n")[0]
+                say = " ".join(what_runs.split())[:200]
             self._pending[command.cid] = _recall(say, command)
             if typing is not None:
                 self._typing[command.cid] = typing

@@ -44,6 +44,7 @@ class Host:
         self.audit = AuditLog(directory)
         self.drive = drive
         self.running, self.starting, self.spoken, self.tainted = True, False, False, False
+        self.acted, self.paged, self.apps = False, False, ()
         self.run_id, self.task, self.last_say = 1, "make a note", ""
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP

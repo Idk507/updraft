@@ -8,13 +8,19 @@ entirely: not its name, not its value, not its existence.
 
 Observation binding (docs/proposals/scope-controls.md, S3): each snapshot has an id, and ``recheck`` lets a
 command through only if the window and the control it was planned for are still what that snapshot showed.
+
+A snapshot is read in one cross-process call with a UIA cache request (web pages are too big to walk control
+by control), falling back to the walk. Only the snapshot reads the cache: ``recheck`` reads live properties.
 """
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from updraft_protocol import Command, Element, UiaSnapshot, WindowInfo
@@ -25,8 +31,14 @@ KEEP = {
     "Button", "Edit", "Document", "CheckBox", "RadioButton", "ComboBox", "Spinner", "Slider",
     "ListItem", "TreeItem", "TabItem", "MenuItem", "Hyperlink", "Text",
 }  # fmt: skip
-MAX_ELEMENTS = 150
-MAX_DEPTH = 12
+MAX_ELEMENTS = 250
+MAX_DEPTH = 60
+MAX_SEEN = 5000  # candidates read before choosing
+TEXT_SHARE = 50  # places kept for Text when the controls alone would fill the snapshot
+TIME_LIMIT = 4.0  # seconds after which the walk stops with what it has
+TRANSACTION_MS = 3000  # the longest one call into the app may take
+WARMUP_LIMIT = 1.5  # how long a Chromium page is given to build its accessibility tree
+WARMUP_STEP = 0.25
 MAX_VALUE = 200
 MAX_READ = 100_000  # how much of a document is read to find its end
 # Controls whose value is their text, and which are sometimes named after it.
@@ -34,6 +46,17 @@ TEXT_KINDS = ("Edit", "Document", "ComboBox", "Spinner")
 TOLERANCE = 8  # physical pixels an edge of a control may move inside its window and still be the same one
 
 Rect = tuple[int, int, int, int]
+
+# UI Automation ids, from UIAutomationClient.h
+RUNTIME_ID, BOUNDS, CONTROL_TYPE, NAME, FOCUSED, ENABLED = 30000, 30001, 30003, 30005, 30008, 30010
+AUTOMATION_ID, HELP_TEXT, IS_PASSWORD, OFFSCREEN, FULL_DESCRIPTION = 30011, 30013, 30019, 30022, 30159
+HAS_SELECTION, HAS_TOGGLE, HAS_VALUE, VALUE, SELECTED, TOGGLE = 30036, 30041, 30043, 30045, 30079, 30086
+CACHED = (
+    RUNTIME_ID, BOUNDS, CONTROL_TYPE, NAME, FOCUSED, ENABLED, AUTOMATION_ID, HELP_TEXT, IS_PASSWORD,
+    OFFSCREEN, FULL_DESCRIPTION, HAS_SELECTION, HAS_TOGGLE, HAS_VALUE, VALUE, SELECTED, TOGGLE,
+)  # fmt: skip
+SCOPE_DESCENDANTS, SCOPE_SUBTREE = 4, 7
+CUIAUTOMATION8 = "{e22ad333-b25f-460c-83d0-0581107395c9}"  # the client that has settable timeouts
 
 
 class ScreenChanged(RuntimeError):
@@ -147,6 +170,162 @@ def _describe(control: Any, eid: str) -> Element | None:
     )
 
 
+class _Cached:
+    """One element of a cached subtree, read like a ``uiautomation`` control without leaving the process."""
+
+    def __init__(self, auto: Any, element: Any, hidden: frozenset[tuple[int, ...]]) -> None:
+        self._auto, self._element, self._hidden = auto, element, hidden
+
+    def GetPropertyValue(self, property_id: int) -> Any:
+        return self._element.GetCachedPropertyValue(property_id)
+
+    @property
+    def IsPassword(self) -> bool:
+        # What lies under a password field is promoted past the tree filter, and is left out as it is.
+        if self._hidden and tuple(self.GetPropertyValue(RUNTIME_ID)) in self._hidden:
+            return True
+        return bool(self.GetPropertyValue(IS_PASSWORD))
+
+    @property
+    def ControlTypeName(self) -> str:
+        return str(self._auto.ControlTypeNames[self.GetPropertyValue(CONTROL_TYPE)])
+
+    @property
+    def Name(self) -> str:
+        return str(self.GetPropertyValue(NAME) or "")
+
+    @property
+    def AutomationId(self) -> str:
+        return str(self.GetPropertyValue(AUTOMATION_ID) or "")
+
+    @property
+    def BoundingRectangle(self) -> Any:
+        return self._element.CachedBoundingRectangle
+
+    @property
+    def IsOffscreen(self) -> bool:
+        return bool(self.GetPropertyValue(OFFSCREEN))
+
+    @property
+    def IsEnabled(self) -> bool:
+        return bool(self.GetPropertyValue(ENABLED))
+
+    @property
+    def HasKeyboardFocus(self) -> bool:
+        return bool(self.GetPropertyValue(FOCUSED))
+
+    def GetValuePattern(self) -> Any:
+        if not self.GetPropertyValue(HAS_VALUE):
+            return None
+        return SimpleNamespace(Value=str(self.GetPropertyValue(VALUE) or ""))
+
+    def GetTogglePattern(self) -> Any:
+        if not self.GetPropertyValue(HAS_TOGGLE):
+            return None
+        return SimpleNamespace(ToggleState=self.GetPropertyValue(TOGGLE))
+
+    def GetSelectionItemPattern(self) -> Any:
+        if not self.GetPropertyValue(HAS_SELECTION):
+            return None
+        return SimpleNamespace(IsSelected=self.GetPropertyValue(SELECTED))
+
+    def GetTextPattern(self) -> Any:
+        return self.live().GetTextPattern()  # text is not a property, so it cannot be cached
+
+    def GetChildren(self) -> list[_Cached]:
+        array = self._element.GetCachedChildren()
+        if not array:  # a null pointer: no children
+            return []
+        return [_Cached(self._auto, array.GetElement(i), self._hidden) for i in range(array.Length)]
+
+    def live(self) -> Any:
+        """A control for the same element, whose properties are read from the app each time."""
+        kind = self.GetPropertyValue(CONTROL_TYPE)
+        return self._auto.ControlConstructors[kind](element=self._element)
+
+
+@dataclass(frozen=True)
+class _Found:
+    control: Any
+    element: Element
+
+
+def _collect(root: Any, deadline: float) -> tuple[list[_Found], bool]:
+    """Every control worth showing, in reading order, and whether there is a Document with nothing in it."""
+    found: list[_Found] = []
+    empty_document = False
+
+    def below(parent: Any, depth: int) -> list[tuple[Any, Any, int]]:
+        return [(child, parent, depth) for child in reversed(parent.GetChildren())]
+
+    stack = below(root, 1)  # not recursion: a page is deep
+    while stack and len(found) < MAX_SEEN and time.monotonic() < deadline:
+        control, parent, depth = stack.pop()
+        try:
+            if bool(control.IsPassword):  # INV-8: first, and nothing under it is visited either
+                continue
+            element = _describe(control, "")
+            if element is not None and not _repeats(element, parent, found):
+                found.append(_Found(control, element))
+            children = below(control, depth + 1)
+            if not children and _type_of(control) == "Document":
+                empty_document = True
+            if depth < MAX_DEPTH:
+                stack += children
+        except Exception:  # a control can vanish while we read it  # noqa: S112
+            continue
+    return found, empty_document
+
+
+def _repeats(element: Element, parent: Any, found: list[_Found]) -> bool:
+    """A Text that only says again what the control around it, or just before it, is called."""
+    if element.type != "Text" or element.value is not None:
+        return False
+    if not element.name.strip() or (found and found[-1].element.name[:MAX_VALUE] == element.name):
+        return True
+    return bool(str(parent.Name)[:MAX_VALUE] == element.name)
+
+
+def _choose(found: list[_Found]) -> list[_Found]:
+    """At most MAX_ELEMENTS, in reading order. The types take turns, so a long list of one (links, rows)
+    cannot push out the few of another (the Send button), and Text comes after the controls."""
+    if len(found) <= MAX_ELEMENTS:
+        return found
+    nth: Counter[str] = Counter()
+    controls: list[tuple[bool, int, int]] = []  # not focused, turn, position
+    texts: list[int] = []
+    for index, item in enumerate(found):
+        kind = item.element.type
+        if kind == "Text" and not item.element.focused:
+            texts.append(index)
+        else:
+            controls.append((not item.element.focused, nth[kind], index))
+            nth[kind] += 1
+    keep = [index for *_, index in sorted(controls)[: MAX_ELEMENTS - min(len(texts), TEXT_SHARE)]]
+    keep += texts[: MAX_ELEMENTS - len(keep)]
+    return [found[index] for index in sorted(keep)]
+
+
+def _is_chromium(window: Any) -> bool:
+    """Chrome, Edge and Electron windows. Chromium builds its tree only once a client has asked for it."""
+    try:
+        return str(window.ClassName).startswith("Chrome_WidgetWin")
+    except Exception:
+        return False
+
+
+def _new_client(shared: Any) -> Any:
+    """A UIA client of our own with a short time limit per call; the library's one if that cannot be made."""
+    try:
+        import comtypes.client
+
+        uia = comtypes.client.CreateObject(CUIAUTOMATION8, interface=shared.UIAutomationCore.IUIAutomation2)
+        uia.TransactionTimeout = TRANSACTION_MS
+        return uia
+    except Exception:
+        return shared.IUIAutomation
+
+
 class LiveUia:
     def __init__(self, auto: Any = None) -> None:
         if auto is None:
@@ -157,6 +336,7 @@ class LiveUia:
         self._observation = ""
         self._hwnd = 0
         self._enabled = True
+        self._client: Any = None  # made on first use, on the thread that uses it
 
     def snapshot(self, hwnd: int, title: str, process: str) -> UiaSnapshot:
         self._controls, self._observation = {}, ""  # until this one is complete, nothing is bound to it
@@ -165,28 +345,28 @@ class LiveUia:
             raise LookupError("the target window is gone")
         corner = _corner(root)
         self._enabled = bool(root.IsEnabled)
+        deadline = time.monotonic() + TIME_LIMIT
+        warmed = time.monotonic() + WARMUP_LIMIT
+        chromium = _is_chromium(root)
+        while True:
+            found, empty = self._look(hwnd, root, deadline)
+            # No page yet: the first look at a new window can show the browser's own frame only.
+            waiting = chromium and (empty or not any(f.element.type == "Document" for f in found))
+            if not waiting or time.monotonic() + WARMUP_STEP >= warmed:
+                break
+            time.sleep(WARMUP_STEP)
         elements: list[Element] = []
-
-        def visit(control: Any, depth: int) -> None:
-            if depth > MAX_DEPTH or len(elements) >= MAX_ELEMENTS:
-                return
-            for child in control.GetChildren():
-                if len(elements) >= MAX_ELEMENTS:
-                    return
-                try:
-                    if bool(child.IsPassword):
-                        continue
-                    element = _describe(child, f"e{len(elements) + 1}")
-                    if element is not None:
-                        identity = _identity(child, element, corner)
-                        elements.append(element)
-                        whole = _value_of(child, element.type)  # kept here only, to notice any edit
-                        self._controls[element.eid] = (child, identity, whole)
-                except Exception:  # a control can vanish while we read it  # noqa: S112
-                    continue
-                visit(child, depth + 1)
-
-        visit(root, 1)
+        for item in _choose(found):
+            try:
+                eid = f"e{len(elements) + 1}"
+                element = item.element.model_copy(update={"eid": eid})
+                control = item.control.live() if isinstance(item.control, _Cached) else item.control
+                identity = _identity(item.control, element, corner)
+                whole = _value_of(item.control, element.type)  # kept here only, to notice any edit
+            except Exception:  # a control can vanish while we read it  # noqa: S112
+                continue
+            elements.append(element)
+            self._controls[eid] = (control, identity, whole)
         self._focus = self._focused(corner)
         self._hwnd, self._observation = hwnd, uuid.uuid4().hex
         return UiaSnapshot(
@@ -194,6 +374,52 @@ class LiveUia:
             window=WindowInfo(hwnd=hwnd, title=title, process=process),
             elements=elements,
         )
+
+    def _look(self, hwnd: int, root: Any, deadline: float) -> tuple[list[_Found], bool]:
+        """One reading of the window: from a cache if that works, else control by control."""
+        try:
+            cached = self._cached(hwnd)
+            if cached is not None:
+                return _collect(cached, deadline)
+        except Exception:  # an app or a Windows that will not do it: walk instead  # noqa: S110
+            pass
+        return _collect(root, max(deadline, time.monotonic() + 1.0))
+
+    def _cached(self, hwnd: int) -> _Cached | None:
+        """The window's whole control view, fetched with its properties in one call."""
+        library = getattr(self._auto, "uiautomation", self._auto)  # the package hides the client class
+        client = getattr(library, "_AutomationClient", None)
+        if client is None:
+            return None
+        if self._client is None:
+            self._client = _new_client(client.instance())
+        uia = self._client
+        request = uia.CreateCacheRequest()
+        for property_id in CACHED:
+            request.AddProperty(property_id)
+        request.TreeScope = SCOPE_SUBTREE
+        # INV-8: a cache request asks the same properties of every element it returns, so it cannot read
+        # IsPassword before Name and Value. Instead the filter keeps password fields out of the result, so
+        # their name and value are never asked for.
+        password = uia.CreatePropertyCondition(IS_PASSWORD, True)
+        request.TreeFilter = uia.CreateAndCondition(
+            uia.ControlViewCondition, uia.CreateNotCondition(password)
+        )
+
+        def under_passwords(window: Any) -> set[tuple[int, ...]]:
+            found: set[tuple[int, ...]] = set()
+            fields = window.FindAll(SCOPE_SUBTREE, password)
+            for i in range(fields.Length if fields else 0):
+                inside = fields.GetElement(i).FindAll(SCOPE_DESCENDANTS, uia.CreateTrueCondition())
+                for j in range(inside.Length if inside else 0):
+                    found.add(tuple(inside.GetElement(j).GetRuntimeId()))
+            return found
+
+        # Before and after the read: a field that is replaced in between is in one of the two lists.
+        hidden = under_passwords(uia.ElementFromHandle(hwnd))
+        element = uia.ElementFromHandleBuildCache(hwnd, request)
+        hidden |= under_passwords(element)
+        return _Cached(library, element, frozenset(hidden))
 
     def _focused(self, corner: tuple[int, int]) -> Identity | None:
         """The control with the keyboard focus, or None if that cannot be read."""

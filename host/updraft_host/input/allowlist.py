@@ -174,7 +174,7 @@ def _foreground_hwnd() -> int:
     return int(user32.GetForegroundWindow() or 0)
 
 
-def _window_title(hwnd: int) -> str:
+def window_title(hwnd: int) -> str:
     user32, _kernel32 = _libs()
     title = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
@@ -200,8 +200,8 @@ def foreground_window() -> TargetWindow | None:
         return None
     pid = window_pid(hwnd)
     if pid is None:
-        return TargetWindow(hwnd, owner, _window_title(hwnd), "")
-    return TargetWindow(hwnd, pid, _window_title(hwnd), process_name(pid))
+        return TargetWindow(hwnd, owner, window_title(hwnd), "")
+    return TargetWindow(hwnd, pid, window_title(hwnd), process_name(pid))
 
 
 def bring_to_front(hwnd: int) -> bool:

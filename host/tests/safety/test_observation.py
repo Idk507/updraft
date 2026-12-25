@@ -101,6 +101,7 @@ class Host:
         self.desktop, self.later = desktop, later
         self.audit = AuditLog(directory)
         self.drive, self.running, self.starting, self.spoken, self.tainted = True, True, False, False, False
+        self.acted, self.paged, self.apps = False, False, ()
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.screen_changed = 0
@@ -466,3 +467,33 @@ def test_a_step_that_runs_starts_the_count_of_refusals_again(host: Host) -> None
         host.on_command(host.command("click", "Save"))
         host.settle()
     assert host.running and len(host.ran) == 2
+
+
+@pytest.mark.parametrize("in_front", ["the chosen one", "a popup of another app"])
+def test_inv5_after_a_switch_only_the_chosen_window_is_worked_in(
+    host: Host, monkeypatch: pytest.MonkeyPatch, in_front: str
+) -> None:
+    host.may_switch = lambda chosen: True  # type: ignore[attr-defined]
+    host.apps = ("*",)
+    other = p.OpenWindow(wid="w1", hwnd=200, process="other.exe")
+    host.snapshot = host.snapshot.model_copy(update={"windows": [other]})
+    focused: list[int] = []
+    monkeypatch.setattr(main.windows, "focus", lambda hwnd, check: focused.append(hwnd) or True)
+    hwnd = 200 if in_front == "the chosen one" else 300
+    host.desktop.front = TargetWindow(hwnd, 42, "O", "other.exe")
+    command = p.Command(
+        cid="c9", kind="switch_window", target="w1", observation=host.snapshot.id, verdict="allow"
+    )
+    host.on_command(command)
+    assert focused == [200]
+    assert (host.target is not None and host.target.hwnd == 200) == (in_front == "the chosen one")
+
+
+def test_inv7_the_host_remembers_that_the_task_worked_in_a_page(host: Host) -> None:
+    page = p.UiaSnapshot(id="n", window=p.WindowInfo(hwnd=1, title="", process="chrome.exe"), elements=[])
+    host.on_snapshot(host.run_id, page, "")
+    assert not host.paged  # it only happened to be in front
+    host.acted = True
+    host.on_snapshot(host.run_id, page, "")
+    write = p.Command(cid="c", kind="write_file", args={"path": "a.txt", "content": "x"}, verdict="allow")
+    assert host.paged and host.check(write)[0].verdict == "confirm"

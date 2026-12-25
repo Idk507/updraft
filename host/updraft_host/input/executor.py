@@ -32,7 +32,8 @@ _VK = {
     "enter": 0x0D, "tab": 0x09, "backspace": 0x08, "delete": 0x2E, "space": 0x20,
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
     "pageup": 0x21, "pagedown": 0x22,
-    "a": 0x41, "n": 0x4E, "s": 0x53, "y": 0x59, "z": 0x5A,
+    "escape": 0x1B,
+    "a": 0x41, "f": 0x46, "l": 0x4C, "n": 0x4E, "t": 0x54, "s": 0x53, "y": 0x59, "z": 0x5A,
 }  # fmt: skip
 _MODIFIERS = {"ctrl": 0x11, "shift": 0x10}
 _EXTENDED = {0x2E, 0x26, 0x28, 0x25, 0x27, 0x24, 0x23, 0x21, 0x22}
@@ -110,6 +111,11 @@ class Executor:
             self._click(point, times=1)
         elif kind == "double_click":
             self._click(point, times=2)
+        elif kind == "right_click":
+            self._click(point, times=1, down=si.RIGHTDOWN, up=si.RIGHTUP)
+        elif kind == "hover":
+            self._pointer(point, lambda _d: [])
+            self.sleep(0.4)  # a tooltip or a menu that opens on hover needs a moment
         elif kind == "scroll":
             amount = int(args.get("amount", -3))
             self._pointer(point, lambda d: [si.mouse(si.WHEEL, *point, d, amount * si.WHEEL_DELTA)])
@@ -166,7 +172,9 @@ class Executor:
             raise DispatchRefused("cursor_moved", "the pointer is not where it was put")
         self.gate.check_cursor()
         self._owns(self.gate.window_at(*where))
-        self._emit(events(desktop))
+        final = events(desktop)
+        if final:
+            self._emit(final)
 
     def _glide(self, point: tuple[int, int], desktop: tuple[int, int, int, int]) -> None:
         """Travel to ``point`` along an ease-out path instead of jumping. The target was already checked; each
@@ -189,9 +197,11 @@ class Executor:
             self._emit([si.mouse(0, *step, desktop)])
             self.sleep(self.glide_ms / 1000 / (len(path) + 1))
 
-    def _click(self, point: tuple[int, int], *, times: int) -> None:
+    def _click(
+        self, point: tuple[int, int], *, times: int, down: int = si.LEFTDOWN, up: int = si.LEFTUP
+    ) -> None:
         def events(desktop: Any) -> list[si.INPUT]:
-            one = [si.mouse(si.LEFTDOWN, *point, desktop), si.mouse(si.LEFTUP, *point, desktop)]
+            one = [si.mouse(down, *point, desktop), si.mouse(up, *point, desktop)]
             return [si.mouse(0, *point, desktop), *(one * times)]
 
         self._pointer(point, events)

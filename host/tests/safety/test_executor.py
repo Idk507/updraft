@@ -388,3 +388,14 @@ def test_typing_never_presses_end_in_a_list_or_spinner(kind: str) -> None:
     w = World()
     w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
     assert len(w.sent) == 4  # move, click, "h", "i"
+
+
+def test_a_right_click_uses_the_right_button_and_a_hover_none() -> None:
+    w = World()
+    w.executor().run(cmd("right_click"), EDIT)
+    flags = [e.mi.dwFlags for batch in w.sent for e in batch]
+    assert sum(bool(f & si.RIGHTDOWN) for f in flags) == 1 == sum(bool(f & si.RIGHTUP) for f in flags)
+    assert buttons(w) == 0
+    w = World()
+    w.executor().run(cmd("hover"), EDIT)
+    assert w.sent and all(not e.mi.dwFlags & (si.LEFTDOWN | si.RIGHTDOWN) for b in w.sent for e in b)
