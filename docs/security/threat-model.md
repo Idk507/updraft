@@ -27,6 +27,7 @@ API keys; screen contents (including personal data); the user's control of their
 | T8 | Privilege boundary confusion | Agent tries to drive admin window or UAC | INV-8; UIPI respected; never secure desktop. A Store app is judged by the app inside its frame, so the never-act list covers Settings and Windows Security; a frame whose app cannot be told is refused. Shells, interpreters and password stores are on the list too. A folder window showing Control Panel is refused. Not covered: versioned interpreter names ([scope controls](../proposals/scope-controls.md)) | `test_allowlist.py`, `test_tools.py`, fixture with elevated window |
 | T9 | Supply chain | Malicious package or model file | Pinned deps, hashes, signed installer, no auto-download of models without hash | CI checks |
 | T10 | Overlay spoofing or self-capture | Agent reads its own annotations as UI | INV-11 capture exclusion | Overlay capture test |
+| T11 | Memory poisoning or leak | A page steers the agent into saving a "fact", or asks for one | Only the user's typed "remember" writes; no step may act on Updraft's folder or `updraft-memory.md`; only facts sharing a word with the task are sent; typing untyped words into a page then asks. String-built shell paths rely on the card | `engine/tests/test_memory.py` |
 
 ## Residual risks
 

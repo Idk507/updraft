@@ -16,6 +16,7 @@ supports_images = true
 max_tokens = 1500                        # room for a small file in one write_file step
 temperature = 0.2
 timeout_s = 20
+hedge_s = 10                             # no answer by now: ask the next model too and take the first reply
 
 [lanes.decide]
 provider = "nim"

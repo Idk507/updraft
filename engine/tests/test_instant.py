@@ -241,3 +241,32 @@ async def test_a_scroll_is_done_even_if_the_window_has_gone_since() -> None:
     nothing = p.UiaSnapshot(id="look-2", window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
     await look(session, nothing)
     assert said(sent)[-1] == "Done: scrolled down."
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "args"),
+    [
+        ("open youtube", "open_app", {"app": "chrome", "path": "https://youtube.com"}),
+        ("open Gmail", "open_app", {"app": "chrome", "path": "https://mail.google.com"}),
+        ("open calc", "open_app", {"app": "calculator", "path": ""}),
+        ("volume up", "press", {"keys": "volumeup"}),
+        ("mute", "press", {"keys": "volumemute"}),
+    ],
+)
+async def test_more_phrases_skip_the_model_and_the_card(text: str, kind: str, args: dict[str, str]) -> None:
+    session, sent = await start(NoModel(), text)
+    await look(session, snapshot())
+    [command] = commands(sent)
+    assert (command.kind, command.args, command.verdict) == (kind, args, "allow")
+
+
+async def test_a_new_tab_needs_a_browser() -> None:
+    model = Model()
+    session, _ = await start(model, "new tab")
+    await look(session, snapshot())
+    assert model.calls == 1
+
+
+async def test_the_time_needs_no_look_and_no_model() -> None:
+    _, sent = await start(NoModel(), "what time is it?")
+    assert said(sent)[0].startswith("It is ")

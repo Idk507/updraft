@@ -14,6 +14,7 @@ import contextlib
 import hmac
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -27,6 +28,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from updraft import changes, instant, planner
+from updraft.memory import Memory
 from updraft.providers.nim import NimClient, ProviderError, load_lane
 from updraft.safety import gate
 from updraft.speech import SpeechError, Transcriber
@@ -68,6 +70,25 @@ def _button(command: p.Command, snapshot: p.UiaSnapshot) -> tuple[str, str] | No
     return (box.type, box.name) if command.kind == "click" and box else None
 
 
+def _could_tell(command: p.Command, snapshot: p.UiaSnapshot, typed: str, paged: bool) -> bool:
+    """With remembered facts in the prompt, could this step hand one to a web page? It could if it sends
+    words the user did not type to a page, mail or chat: the page may have asked for them (INV-7)."""
+    front = snapshot.window.process.lower() in p.rules.PAGE_APPS
+    if command.kind == "type":
+        sent = [str(command.args.get("text", ""))] if front else []
+    elif command.kind in {"browse", "compose_email", "open_app"} and (front or paged):
+        keys = ("url", "query", "to", "subject", "body") + (("path",) if command.kind == "open_app" else ())
+        sent = [str(command.args.get(key) or "") for key in keys]
+        sent = [value for value in sent if not p.rules.site_named_by_user(value, typed)]
+    else:
+        return False
+    # whole words only: one letter at a time must not count as something the user typed
+    return any(
+        value.strip() and not re.search(rf"(?<!\w){re.escape(value.strip())}(?!\w)", typed, re.IGNORECASE)
+        for value in sent
+    )
+
+
 def _controls(snapshot: p.UiaSnapshot) -> Counter[tuple[str, str]]:
     return Counter((e.type, e.name) for e in snapshot.elements if e.type != "Text")
 
@@ -98,8 +119,16 @@ def _menu(snapshot: p.UiaSnapshot) -> set[str]:
 class Session:
     """State for one host connection. ``handle`` never waits for the model."""
 
-    def __init__(self, model: planner.Completer, send: Send, speech: Transcriber | None = None) -> None:
+    def __init__(
+        self,
+        model: planner.Completer,
+        send: Send,
+        speech: Transcriber | None = None,
+        memory: Memory | None = None,
+    ) -> None:
         self._model = model
+        self._memory = memory
+        self._recalled: list[str] = []  # remembered facts that bear on this task
         self._send = send
         self._speech = speech
         self._listening: set[asyncio.Task[None]] = set()
@@ -160,6 +189,14 @@ class Session:
                     self._instant = instant.match(text)
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
+                spoken = source == "voice"
+                reply = self._memory.command(text, spoken=spoken) if self._memory else None
+                reply = reply or instant.answer(text)
+                if reply is not None:  # no look at the screen and no model
+                    self._instant = None
+                    await self._finish(reply)
+                    return
+                self._recalled = self._memory.relevant(self.task or "") if self._memory else []
             case p.UiaSnapshot():
                 if self._active and not self._pending and (self._job is None or self._job.done()):
                     if self._acted and body.window.process.lower() in p.rules.PAGE_APPS:
@@ -296,6 +333,8 @@ class Session:
         eid = next(e.eid for e in snapshot.elements if (e.type, e.name) == key)
         step = replace(queue[0], command=queue[0].command.model_copy(update={"target": eid}))
         typed = "" if self.voice else self.task or ""
+        if self._recalled and _could_tell(step.command, snapshot, typed, self.paged):
+            return None
         if gate.review(step.command, snapshot, typed, tainted=self.tainted).command.verdict != "allow":
             return None
         self._queue = queue[1:]
@@ -330,6 +369,7 @@ class Session:
                         cid,
                         self._changed,
                         self._carried(snapshot),
+                        self._recalled,
                     )
                 except (ProviderError, planner.PlanError) as exc:
                     if generation == self._generation:
@@ -343,6 +383,11 @@ class Session:
             review = gate.review(step.command, snapshot, typed, tainted=tainted)
             # Which look at the screen this was planned from: the host runs it on that one or not at all.
             command = review.command.model_copy(update={"observation": snapshot.id})
+            reason = review.reason
+            if self._recalled and _could_tell(command, snapshot, typed, self.paged):
+                if command.verdict == "allow":
+                    command = command.model_copy(update={"verdict": "confirm"})
+                    reason = "this may send something you asked me to remember"
             if p.rules.taints(command.kind, command.args):
                 self._reading.add(command.cid)
             if command.kind == "done":
@@ -413,7 +458,7 @@ class Session:
             if command.verdict == "confirm":
                 await self._send(
                     p.ConfirmRequest(
-                        ref=command.cid, summary=gate.describe(command, snapshot), details=review.reason
+                        ref=command.cid, summary=gate.describe(command, snapshot), details=reason
                     )
                 )
             return
@@ -436,6 +481,7 @@ async def run(
     port: int = 0,
     ready: Callable[[int], Any] = print,
     speech: Transcriber | None = None,
+    memory: Memory | None = None,
 ) -> None:
     def check(connection: ServerConnection, request: Any) -> Any:
         if request.path != "/v1" or not _authorised(request.headers.get("Authorization"), token):
@@ -447,7 +493,7 @@ async def run(
             with contextlib.suppress(ConnectionClosed):
                 await connection.send(p.encode(body))
 
-        session = Session(model, send, speech)
+        session = Session(model, send, speech, memory)
         try:
             async for raw in connection:
                 try:
@@ -488,7 +534,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"UPDRAFT_ENGINE_PORT {port}", flush=True)
 
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run(token, model, args.port, announce, speech))
+        memory = Memory(Path.home() / ".updraft" / "updraft-memory.md")
+        asyncio.run(run(token, model, args.port, announce, speech, memory))
     return 0
 
 

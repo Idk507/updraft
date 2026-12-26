@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import tomllib
@@ -42,6 +43,11 @@ class Lane:
     max_tokens: int
     temperature: float
     timeout_s: float
+    hedge_s: float = 0.0  # ask the next model too after this long without an answer; 0 is never
+
+
+class _Forbidden(str):
+    """A failure that may mean the key is refused."""
 
 
 def load_lane(path: Path, name: str = "planner") -> Lane:
@@ -55,6 +61,7 @@ def load_lane(path: Path, name: str = "planner") -> Lane:
         max_tokens=int(lane.get("max_tokens", 512)),
         temperature=float(lane.get("temperature", 0.2)),
         timeout_s=float(lane.get("timeout_s", 20)),
+        hedge_s=float(lane.get("hedge_s", 0)),
     )
 
 
@@ -81,52 +88,72 @@ class NimClient:
 
         ``skip`` names a model to ask last, after all the others."""
         failures: list[str] = []
-        forbidden = False
-        order = self._order()
-        for model in sorted(order, key=lambda m: m == skip):
-            try:
-                response = await self._client.post(
-                    f"{self._lane.base_url}/chat/completions",
-                    headers=self._headers,
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "max_tokens": self._lane.max_tokens,
-                        "temperature": self._lane.temperature,
-                    },
-                    timeout=self._lane.timeout_s,
+        waiting = sorted(self._order(), key=lambda m: m == skip)
+        running: dict[asyncio.Task[Answer | str], str] = {}
+        hedge = self._lane.hedge_s or None
+        try:
+            while waiting or running:
+                if waiting and len(running) < 2:  # at most two at once: the free tier limits requests
+                    model = waiting.pop(0)
+                    running[asyncio.create_task(self._ask(model, messages))] = model
+                done, _ = await asyncio.wait(
+                    running,
+                    timeout=hedge if waiting and len(running) < 2 else None,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            except httpx.HTTPError as exc:
-                if isinstance(exc, httpx.TimeoutException):
-                    self._cool(model, SLOW_FOR_S)
-                failures.append(f"{model}: {type(exc).__name__}")
-                continue
-            if response.status_code == 401:  # every model uses the same key: no point trying the next
-                raise ProviderError(BAD_KEY)
-            if response.status_code != 200:
-                forbidden = forbidden or response.status_code == 403  # may be this model only
-                if response.status_code == 429:
-                    self._cool(model, BUSY_FOR_S)
-                elif response.status_code >= 500:
-                    self._cool(model, SLOW_FOR_S)
-                failures.append(f"{model}: HTTP {response.status_code}")
-                continue
-            try:
-                choice = response.json()["choices"][0]
-                content = choice["message"]["content"]
-                cut_off = choice.get("finish_reason") == "length"
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-                failures.append(f"{model}: unreadable response")
-                continue
-            if cut_off:
-                failures.append(f"{model}: answer cut off")
-                continue
-            if content:
-                return Answer(str(content), model)
-            failures.append(f"{model}: empty answer")
-        if forbidden:
+                for job in [j for j in running if j in done]:  # in the order they were asked
+                    running.pop(job)
+                    result = job.result()
+                    if isinstance(result, Answer):
+                        for slower in running.values():
+                            self._cool(slower, BUSY_FOR_S)
+                        return result
+                    failures.append(result)
+        finally:
+            for job in running:
+                job.cancel()
+        if any(isinstance(f, _Forbidden) for f in failures):
             raise ProviderError(BAD_KEY)
         raise ProviderError("no model answered (" + "; ".join(failures) + ")")
+
+    async def _ask(self, model: str, messages: list[dict[str, Any]]) -> Answer | str:
+        """One model's answer, or a short line saying why there is none."""
+        try:
+            response = await self._client.post(
+                f"{self._lane.base_url}/chat/completions",
+                headers=self._headers,
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "max_tokens": self._lane.max_tokens,
+                    "temperature": self._lane.temperature,
+                },
+                timeout=self._lane.timeout_s,
+            )
+        except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.TimeoutException):
+                self._cool(model, SLOW_FOR_S)
+            return f"{model}: {type(exc).__name__}"
+        if response.status_code == 401:  # every model uses the same key: no point trying the next
+            raise ProviderError(BAD_KEY)
+        if response.status_code != 200:
+            if response.status_code == 429:
+                self._cool(model, BUSY_FOR_S)
+            elif response.status_code >= 500:
+                self._cool(model, SLOW_FOR_S)
+            failure = f"{model}: HTTP {response.status_code}"
+            return _Forbidden(failure) if response.status_code == 403 else failure  # may be this model only
+        try:
+            choice = response.json()["choices"][0]
+            content = choice["message"]["content"]
+            cut_off = choice.get("finish_reason") == "length"
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return f"{model}: unreadable response"
+        if cut_off:
+            return f"{model}: answer cut off"
+        if not content:
+            return f"{model}: empty answer"
+        return Answer(str(content), model)
 
     def _cool(self, model: str, seconds: float) -> None:
         self._slow_until[model] = time.monotonic() + seconds

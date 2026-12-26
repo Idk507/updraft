@@ -212,9 +212,16 @@ STORED_SECRETS = re.compile(
     r"|\bkeymgr\.(?:dll|cpl)\b|\brundll32\b[^|;\n]*\bkeymgr\b|\bKRShowKeyMgr\b|\bcredwiz\b"
     r"|1206F5F1-0569-412C-8FEC-3204630DFB70"
     r"|\bupdraf~\d"  # the folder's 8.3 short name
-    r"|\.upd\w*[*?]"  # a wildcard that would match the folder
+    r"|\.upd\w*[*?]|\.\[u\]|[\\/]\*\w*draft[\\/]"  # wildcards that would match the folder
+    r"|(?:^|[\\/'\"\s~=(,;])\.u\w*[*?\[]"
+    r"|updraft-memory"  # the file of remembered facts, whichever way it is reached
     r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
     re.IGNORECASE,
+)
+# Updraft's own folder and the facts it was asked to remember, as a window or a control shows them. No step
+# may act there, or a page could steer the agent into writing what it will later be told to remember (INV-7).
+MEMORY_PLACE = re.compile(
+    r"updraft-memory|\bupdraf~\d|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])", re.IGNORECASE
 )
 KNOWN_APPS = frozenset({"vscode", "chrome", "notepad", "calculator", "paint", "explorer"})
 # Apps that are never opened: by exe name, and by the name the Start menu shows.
@@ -737,12 +744,29 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             return _result(command, "allow", "R0", "reading the web")
 
 
+def _in_memory_place(command: Command, snapshot: UiaSnapshot) -> bool:
+    if command.kind == "switch_window":
+        return any(w.wid == command.target and MEMORY_PLACE.search(w.title) for w in snapshot.windows)
+    element = _element(snapshot, command.target)
+    text = str(command.args.get("text", ""))
+    seen = [snapshot.window.title, text]
+    if element is not None:
+        seen.append(element.name)
+    if command.kind == "type":
+        seen.append(f"{(element and element.value) or ''}{text}")  # a name typed in pieces
+    else:  # a "Save" beside a box that already names the file
+        seen += [e.value for e in snapshot.elements if e.type in {"Edit", "ComboBox"} and e.value]
+    return any(MEMORY_PLACE.search(words) for words in seen)
+
+
 def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool = False) -> Review:
     kind = command.kind
     if kind == "done":
         return _result(command, "allow", "R0", "no action")
     if kind in TOOLS:
         return _review_tool(command, tainted, task)
+    if _in_memory_place(command, snapshot):
+        return _result(command, "deny", "R2", "Updraft's own folder and memory are only yours to change")
     if kind == "switch_window":
         if all(w.wid != command.target for w in snapshot.windows):
             return _result(command, "deny", "R2", "that window is not in the current list")

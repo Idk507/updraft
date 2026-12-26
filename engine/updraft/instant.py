@@ -6,13 +6,24 @@ one the model proposed. Anything that is not the whole phrase, word for word, go
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import datetime
+from dataclasses import dataclass, field
 
 from updraft_protocol import Command, Element, UiaSnapshot, rules
 
 from updraft.planner import Step
 
 _SCROLL = {"scroll down": -3, "scroll up": 3}  # wheel notches, as the planner uses them
+_KEYS = {
+    "volume up": "volumeup",
+    "volume down": "volumedown",
+    "mute": "volumemute",
+    "unmute": "volumemute",
+}
+_ALIASES = {"calc": "calculator", "vs code": "vscode", "file explorer": "explorer", "google chrome": "chrome"}
+_SITES = {**rules.SITES, "youtube": "youtube.com", "google": "google.com", "github": "github.com"}
+_TIME = {"what time is it", "what is the time", "what's the time"}
+_DATE = {"what is the date", "what's the date", "what day is it", "what is today's date"}
 
 
 def _area(element: Element) -> int:
@@ -20,45 +31,72 @@ def _area(element: Element) -> int:
     return max(0, right - left) * max(0, bottom - top)
 
 
+def _phrase(text: str) -> str:
+    return text.strip().rstrip(".!").lower()
+
+
+def answer(text: str) -> str | None:
+    """The reply to a question that needs no look at the screen at all."""
+    now, asked = datetime.datetime.now(), _phrase(text).rstrip("?")
+    if asked in _TIME:
+        return f"It is {now:%H:%M}."
+    if asked in _DATE:
+        return f"Today is {now:%A, %d %B %Y}."
+    return None
+
+
 @dataclass(frozen=True)
 class Instant:
     say: str
     done: str
-    app: str = ""  # to open; empty for a scroll
-    amount: int = 0
+    kind: str = "open_app"
+    args: dict[str, object] = field(default_factory=dict)
 
     def outcome(self, snapshot: UiaSnapshot) -> str:
         """What to tell the user, given the first look after the command ran."""
-        if self.app and not snapshot.window.hwnd:  # no window means "opened" would be a guess
-            return f"I started {self.app}, but I did not see its window show up."
+        # no window means "opened" would be a guess
+        if self.kind == "open_app" and not snapshot.window.hwnd:
+            return f"I tried: {self.say.lower()}, but I did not see its window show up."
         return self.done
 
     def step(self, snapshot: UiaSnapshot, cid: str, *, spoken: bool = False) -> Step | None:
         """The command for this phrase on this screen, or None if the model has to look."""
-        origin = ["USER_VOICE" if spoken else "USER"]
-        if self.app:
-            args = {"app": self.app, "path": ""}
-            return Step(Command(cid=cid, kind="open_app", args=args, origin_tags=origin), self.say)
-        pages = [e for e in snapshot.elements if e.type == "Document" and _area(e) > 0]
-        if not pages:
+        target = None
+        if self.kind == "scroll":
+            pages = [e for e in snapshot.elements if e.type == "Document" and _area(e) > 0]
+            if not pages:
+                return None
+            target = max(pages, key=_area).eid
+        in_browser = snapshot.window.process.lower() in rules.BROWSERS
+        if self.args.get("keys") == "ctrl+t" and not in_browser:
             return None
         command = Command(
             cid=cid,
-            kind="scroll",
-            args={"amount": self.amount},
-            target=max(pages, key=_area).eid,
-            origin_tags=origin,
+            kind=self.kind,  # type: ignore[arg-type]
+            args=dict(self.args),
+            target=target,
+            origin_tags=["USER_VOICE" if spoken else "USER"],
         )
         return Step(command, self.say)
 
 
 def match(text: str) -> Instant | None:
     """``text`` as an instant command, only when the whole of it is one of the phrases."""
-    phrase = text.strip().rstrip(".!").lower()
+    phrase = _phrase(text)
     if phrase in _SCROLL:
         way = phrase.split()[1]
-        return Instant(f"Scrolling {way}", f"Done: scrolled {way}.", amount=_SCROLL[phrase])
-    verb, _, app = phrase.partition(" ")
-    if verb in {"open", "launch"} and app in rules.KNOWN_APPS:
-        return Instant(f"Opening {app}", f"Done: opened {app}.", app=app)
+        return Instant(f"Scrolling {way}", f"Done: scrolled {way}.", "scroll", {"amount": _SCROLL[phrase]})
+    if phrase in _KEYS:
+        return Instant(f"Pressing {phrase}", f"Done: {phrase}.", "press", {"keys": _KEYS[phrase]})
+    if phrase in {"new tab", "open a new tab"}:
+        return Instant("Opening a new tab", "Done: new tab.", "press", {"keys": "ctrl+t"})
+    verb, _, name = phrase.partition(" ")
+    if verb not in {"open", "launch"}:
+        return None
+    app = _ALIASES.get(name, name)
+    if app in rules.KNOWN_APPS:
+        return Instant(f"Opening {name}", f"Done: opened {name}.", args={"app": app, "path": ""})
+    if name in _SITES:
+        args: dict[str, object] = {"app": "chrome", "path": f"https://{_SITES[name]}"}
+        return Instant(f"Opening {name}", f"Done: opened {name}.", args=args)
     return None
