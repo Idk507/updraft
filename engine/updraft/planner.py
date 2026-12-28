@@ -106,6 +106,8 @@ Rules:
   it, try another control, wait if something is loading, or scroll to find what you need.
 - A task may need several apps. Work through it in order, and do not reply done until every part is done.
 - Check the history first. Never repeat an action that already succeeded unless the task asks for it.
+  After a drag, or a click on Save, Send, Buy and the like: if the screen already shows what was asked (the
+  file left the list, the status says so), reply done. Do not press it again because nothing else changed.
 - As soon as the task is complete, reply with kind "done". If it cannot be done, reply "done" with
   "failed":true and say why.
 - When the user asks you to type or click in an app, it only counts if it happens on that app's controls.
