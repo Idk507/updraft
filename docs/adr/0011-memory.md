@@ -1,7 +1,7 @@
 # ADR 0011: Memory
 
-- Status: **Partly built** (2026-12-26): typed "remember" / "forget" only, in `%USERPROFILE%\.updraft\updraft-memory.md`.
-  Not built: model-proposed facts, task history, SQLite search and the Settings tab. The rest below is the proposal.
+- Status: **Partly built** (2026-12-26): typed "remember" / "forget", task history and typed routines, in `%USERPROFILE%\.updraft`, and a Memory tab in Settings.
+  Not built: model-proposed facts and SQLite search. The rest below is the proposal.
 
 ## Context
 

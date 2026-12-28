@@ -28,8 +28,10 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from updraft import changes, instant, planner
+from updraft.history import History
 from updraft.memory import Memory
 from updraft.providers.nim import NimClient, ProviderError, load_lane
+from updraft.routines import Routines
 from updraft.safety import gate
 from updraft.speech import SpeechError, Transcriber
 
@@ -125,9 +127,14 @@ class Session:
         send: Send,
         speech: Transcriber | None = None,
         memory: Memory | None = None,
+        log: History | None = None,
+        routines: Routines | None = None,
     ) -> None:
         self._model = model
         self._memory = memory
+        self._log = log
+        self._routines = routines
+        self._worked = ""  # the words of the last task that worked, if they were typed
         self._recalled: list[str] = []  # remembered facts that bear on this task
         self._send = send
         self._speech = speech
@@ -172,6 +179,9 @@ class Session:
             case p.TextInput(text=text, source=source, follow_up=follow_up):
                 self._cancel()
                 follow_up = follow_up and source == "typed" and self.task is not None
+                routine = self._routines.expand(text) if self._routines and source == "typed" else None
+                if routine:  # a new task in the user's own earlier words
+                    text, follow_up = routine, False
                 self._reading = set()  # cids start again at c1
                 self._typing, self._typed = {}, None
                 self._clicking, self._clicked = {}, None
@@ -189,12 +199,10 @@ class Session:
                     self._instant = instant.match(text)
                 self._active, self._steps, self._pending = True, 0, {}
                 await self._send(p.State(state="Planning", task=self.task))
-                spoken = source == "voice"
-                reply = self._memory.command(text, spoken=spoken) if self._memory else None
-                reply = reply or instant.answer(text)
+                reply = self._own(text, spoken=source == "voice", follow_up=follow_up)
                 if reply is not None:  # no look at the screen and no model
                     self._instant = None
-                    await self._finish(reply)
+                    await self._end(reply)
                     return
                 self._recalled = self._memory.relevant(self.task or "") if self._memory else []
             case p.UiaSnapshot():
@@ -268,7 +276,26 @@ class Session:
             self._job.cancel()
         self._job = None
 
+    def _own(self, text: str, *, spoken: bool, follow_up: bool) -> str | None:
+        """The reply to words about Updraft's own files, the time or the date; None if it is a task."""
+        reply = None
+        if self._routines and not spoken:
+            reply = self._routines.command(text, self._worked, follow_up=follow_up)
+        if reply is None and self._log:
+            reply = self._log.command(text)
+        if reply is None and self._memory:
+            reply = self._memory.command(text, spoken=spoken)
+        return reply or instant.answer(text)
+
     async def _finish(self, text: str, *, failed: bool = False) -> None:
+        """The end of a real task: it goes in the history, and can be saved as a routine if it worked."""
+        if self._log:
+            self._log.add(self.task or "", ok=not failed, result=text)
+        if not failed:
+            self._worked = "" if self.voice else self.task or ""
+        await self._end(text, failed=failed)
+
+    async def _end(self, text: str, *, failed: bool = False) -> None:
         self._active = False
         await self._send(p.Say(text=text))
         await self._send(p.State(state="Done", task=self.task, failed=failed))
@@ -482,6 +509,8 @@ async def run(
     ready: Callable[[int], Any] = print,
     speech: Transcriber | None = None,
     memory: Memory | None = None,
+    log: History | None = None,
+    routines: Routines | None = None,
 ) -> None:
     def check(connection: ServerConnection, request: Any) -> Any:
         if request.path != "/v1" or not _authorised(request.headers.get("Authorization"), token):
@@ -493,7 +522,7 @@ async def run(
             with contextlib.suppress(ConnectionClosed):
                 await connection.send(p.encode(body))
 
-        session = Session(model, send, speech, memory)
+        session = Session(model, send, speech, memory, log, routines)
         try:
             async for raw in connection:
                 try:
@@ -534,8 +563,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"UPDRAFT_ENGINE_PORT {port}", flush=True)
 
     with contextlib.suppress(KeyboardInterrupt):
-        memory = Memory(Path.home() / ".updraft" / "updraft-memory.md")
-        asyncio.run(run(token, model, args.port, announce, speech, memory))
+        folder = Path.home() / ".updraft"
+        memory = Memory(folder / "updraft-memory.md")
+        log = History(folder / "updraft-history.jsonl")
+        routines = Routines(folder / "updraft-routines.md")
+        asyncio.run(run(token, model, args.port, announce, speech, memory, log, routines))
     return 0
 
 

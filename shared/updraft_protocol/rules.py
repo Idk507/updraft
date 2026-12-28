@@ -214,14 +214,15 @@ STORED_SECRETS = re.compile(
     r"|\bupdraf~\d"  # the folder's 8.3 short name
     r"|\.upd\w*[*?]|\.\[u\]|[\\/]\*\w*draft[\\/]"  # wildcards that would match the folder
     r"|(?:^|[\\/'\"\s~=(,;])\.u\w*[*?\[]"
-    r"|updraft-memory"  # the file of remembered facts, whichever way it is reached
+    r"|updraft-(?:memory|history|routines)"  # the files it keeps for the user, whichever way they are reached
     r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
     re.IGNORECASE,
 )
-# Updraft's own folder and the facts it was asked to remember, as a window or a control shows them. No step
+# Updraft's own folder and the facts, history and routines in it, as a window or control shows them. No step
 # may act there, or a page could steer the agent into writing what it will later be told to remember (INV-7).
 MEMORY_PLACE = re.compile(
-    r"updraft-memory|\bupdraf~\d|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])", re.IGNORECASE
+    r"updraft-(?:memory|history|routines)|\bupdraf~\d|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
+    re.IGNORECASE,
 )
 KNOWN_APPS = frozenset({"vscode", "chrome", "notepad", "calculator", "paint", "explorer"})
 # Apps that are never opened: by exe name, and by the name the Start menu shows.

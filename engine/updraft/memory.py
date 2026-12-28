@@ -15,7 +15,7 @@ MAX_FACTS = 100
 MAX_FACT = 200  # characters
 MAX_GIVEN = 5  # facts handed to the planner for one task
 
-_SECRET = re.compile(
+SECRET = re.compile(
     r"passw|passcode|\bpin\b|\botp\b|\bcvv\b|api.?key|secret|token|private key|\bssn\b|aadhaar"
     r"|passphrase|\bpwd\b|credential|\blogin is\b|recovery (?:phrase|code)|AIza|github_pat_|xox[bp]-|\beyJ"
     r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA|(?:\d[ -]?){9,}",
@@ -29,8 +29,8 @@ _REMEMBER = re.compile(
     r"(?:please\s+)?remember(?=[\s:])\s*(?:that\s+|this\s*:\s*|:\s*)?(.+)", re.IGNORECASE | re.DOTALL
 )
 _FORGET = re.compile(r"(?:please\s+)?forget\s+(?:that\s+|about\s+)?(.+)", re.IGNORECASE)
-_ASKS = {"what do you remember", "what do you remember about me", "show memory", "show my memory"}
-_ALL = {"forget everything", "forget all", "clear memory", "clear your memory"}
+ASKS = {"what do you remember", "what do you remember about me", "show memory", "show my memory"}
+ALL = {"forget everything", "forget all", "clear memory", "clear your memory"}
 
 
 def _words(text: str) -> set[str]:
@@ -84,18 +84,18 @@ class Memory:
         said = text.strip()
         word = said.rstrip(".!?").lower()
         remember, forget = _REMEMBER.fullmatch(said), _FORGET.fullmatch(said.rstrip(".!"))
-        if word in _ASKS:
+        if word in ASKS:
             facts = self.facts()
             if not facts:
                 return "I don't remember anything yet. Type: remember my projects are in D:\\Work"
             return "I remember:\n" + "\n".join(f"- {fact}" for fact in facts)
-        if not (remember or forget or word in _ALL):
+        if not (remember or forget or word in ALL):
             return None
         if remember and word.startswith(("remember to ", "please remember to ")):
             return None  # a reminder or a task, not a fact
         if spoken:
             return "I only change what I remember when you type it."
-        if word in _ALL:
+        if word in ALL:
             self._save([])
             return "Done. I forgot everything you asked me to remember."
         if remember:
@@ -110,7 +110,7 @@ class Memory:
         return "Forgotten:\n" + "\n".join(f"- {fact}" for fact in facts if fact not in kept)
 
     def _add(self, fact: str) -> str:
-        if _SECRET.search(fact):
+        if SECRET.search(fact):
             return "I don't keep passwords, keys or long numbers."
         if len(fact) > MAX_FACT:
             return f"That is too long to remember. Keep it under {MAX_FACT} characters."
