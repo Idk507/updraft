@@ -38,7 +38,7 @@ Tools. Prefer these whenever they can do the job:
   old version is saved automatically). Same places as make_folder
 - {"kind":"shell","command":"python demo/hello.py"}  run ONE PowerShell command, starting in your work folder.
   You get its output back. Keep it under 800 characters. To create files or folders use make_folder
-  and write_file.
+  and write_file, never New-Item or mkdir.
   It already runs in PowerShell, so never wrap it in "powershell -Command" or "cmd /c". It is not bash:
   "sort a.txt" does not read the file; write "Get-Content a.txt | Sort-Object | Set-Content b.txt".
   To change a file in place, keep the parentheses so it is read fully before it is written:
