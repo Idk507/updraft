@@ -16,6 +16,7 @@ from PySide6.QtCore import QEvent, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QShowEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -162,6 +163,10 @@ class SettingsDialog(QDialog):
         layout.addSpacing(4)
         layout.addWidget(self.watch)
         layout.addWidget(self._note("It tells you the next step and touches nothing.", indent=True))
+        layout.addSpacing(8)
+        self.read_aloud = QCheckBox("Read answers aloud")
+        self.read_aloud.setChecked(self._before.read_aloud)
+        layout.addWidget(self.read_aloud)
         if hotkey:
             layout.addSpacing(8)
             layout.addWidget(self._note(f"Hold {hotkey} to talk to Updraft. Tap it to type."))
@@ -209,7 +214,7 @@ class SettingsDialog(QDialog):
             + f"""
 QDialog {{ background: {t.surface.name()}; }}
 QFrame#rule {{ background: {t.border.name()}; }}
-QRadioButton {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 14px; }}
+QRadioButton, QCheckBox {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 14px; }}
 """
         )
         if self.styleSheet() != sheet:
@@ -295,14 +300,17 @@ QRadioButton {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 1
             self._say("Paste your API key first.")
             self.field.setFocus()
             return
-        chosen = preferences.Preferences(mode="drive" if self.drive.isChecked() else "watch")
+        chosen = preferences.Preferences(
+            mode="drive" if self.drive.isChecked() else "watch", read_aloud=self.read_aloud.isChecked()
+        )
         try:
             if typed:
                 keys.save(typed)
                 self.changed = True
             if chosen != self._before:
                 preferences.save(chosen)
-                self.changed = True
+                if chosen.mode != self._before.mode:  # read_aloud is read each time: no restart
+                    self.changed = True
         except (keys.KeyStoreError, OSError) as exc:
             self._say(str(exc) if isinstance(exc, keys.KeyStoreError) else "I could not save the settings.")
             return

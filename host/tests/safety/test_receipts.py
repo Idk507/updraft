@@ -20,6 +20,7 @@ from updraft_host.audit import AuditLog
 from updraft_host.input.executor import Precondition
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.journal import Unsure
+from updraft_host.readout import Readout
 from updraft_host.receipts import NOTHING_RAN, TROUBLE, Outcome, Receipts, describe, outcome_of
 from updraft_host.ui.answer_view import AnswerView
 from updraft_host.ui.cursor import CursorState
@@ -53,6 +54,7 @@ class Host:
         self.snapshot = NO_APP
         self.spent, self.card = "", None
         self.unsure = Unsure()
+        self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.answers: list[str] = []
         self.messages: list[str] = []
         self.cursors: list[CursorState] = []

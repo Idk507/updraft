@@ -19,6 +19,7 @@ from updraft_host.input.allowlist import TargetWindow
 from updraft_host.input.approval import Approval
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.journal import Unsure
+from updraft_host.readout import Readout
 from updraft_host.receipts import Receipts
 from updraft_host.uia.live import LiveUia, ScreenChanged
 
@@ -109,6 +110,7 @@ class Host:
         self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None
         self.unsure = Unsure()
+        self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.target: TargetWindow | None = desktop.front
         self.snapshot = NO_APP
         self.sent: list[Any] = []

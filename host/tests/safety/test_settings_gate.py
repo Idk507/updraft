@@ -23,7 +23,11 @@ def test_inv1_the_talk_key_does_not_record_while_settings_is_open() -> None:
     voice = SimpleNamespace(on_press=lambda: pressed.append(True))
     paused: list[str] = []
     host: Any = SimpleNamespace(
-        settings=object(), voice=voice, running=False, on_guard_paused=lambda why: paused.append(why)
+        settings=object(),
+        voice=voice,
+        running=False,
+        readout=SimpleNamespace(stop=lambda: None),
+        on_guard_paused=lambda why: paused.append(why),
     )
     Controller.on_talk_key(host)
     assert not pressed
@@ -38,6 +42,7 @@ def test_adr0012_the_talk_keys_still_pause_a_running_task() -> None:
     host: Any = SimpleNamespace(
         settings=None,
         voice=SimpleNamespace(on_press=lambda: None),
+        readout=SimpleNamespace(stop=lambda: None),
         running=True,
         on_guard_paused=lambda why: paused.append(why),
     )

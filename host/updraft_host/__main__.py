@@ -46,7 +46,8 @@ from updraft_host.input.gate import DispatchRefused
 from updraft_host.input.idle import idle_ms
 from updraft_host.instance import SingleInstance
 from updraft_host.overlay import winapi
-from updraft_host.receipts import Outcome, Receipts, outcome_of
+from updraft_host.readout import Readout, SapiSpeaker
+from updraft_host.receipts import HEADING, Outcome, Receipts, outcome_of
 from updraft_host.receipts import describe as describe_step
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
@@ -54,6 +55,7 @@ from updraft_host.tools import ToolRunner, redact
 from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
 from updraft_host.ui.cursor import CursorState
+from updraft_host.ui.review_pill import PillStrings, split_summary
 from updraft_host.ui.settings import SettingsDialog
 from updraft_host.uia import windows
 from updraft_host.uia.live import LiveUia, ScreenChanged
@@ -147,6 +149,7 @@ class Controller(QObject):
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
         self.receipts = Receipts()  # what really happened to each command of this task
+        self.readout = Readout(SapiSpeaker())
         self.screen_changed = 0  # steps in a row refused because the screen was not as looked at
         self.unsure = journal.Unsure.load(audit.path.parent)  # sent, perhaps not done (S4)
         for name in self.unsure.unread:  # their unfinished steps are forgotten: say so
@@ -241,6 +244,7 @@ class Controller(QObject):
             self.shell.focus_bar()
 
     def on_talk_key(self) -> None:
+        self.readout.stop()  # before the microphone opens, so it does not hear us
         if self.settings is None:  # no recording while the Settings window is open
             if (
                 self.running
@@ -249,6 +253,8 @@ class Controller(QObject):
             self.voice.on_press()
 
     def on_mic(self, checked: bool) -> None:
+        if checked:
+            self.readout.stop()
         if checked and self.settings is not None:
             self.show_listening("off")
         elif checked:
@@ -327,6 +333,7 @@ class Controller(QObject):
                 return
         if not self.ensure_bar():  # Stop must be on screen before anything runs
             return
+        self.readout.stop()
         if source == "typed":
             self.voice.cancel()
         self.run_id += 1
@@ -340,6 +347,7 @@ class Controller(QObject):
             self.task, self.tainted, self.spoken = text, False, source == "voice"
             self.paged = self.acted = self.saw_page = False
             self.receipts = Receipts()
+            self.readout.new_task()
             self.unsure.new_task()
         self.screen_changed = 0
         self.last_say = ""
@@ -504,6 +512,7 @@ class Controller(QObject):
             reason=redact(reason)[:300],  # it can quote what a page calls a control
         )
         self.receipts.add(command, self.snapshot)
+        self.readout.keep_private(command.args)
         if proposed.verdict == "deny":
             self.receipts.settle(command.cid, Outcome.REFUSED)
             return  # the engine only reported it for the log and is already planning something else
@@ -544,6 +553,8 @@ class Controller(QObject):
         seconds = REVIEW_S
         self.card = Approval(command)
         self.shell.request_review(summary, command.cid, seconds=seconds, reason=why)
+        if self.card is not None:  # still waiting for an answer: say the card's title, never its contents
+            self.readout.say(PillStrings().for_kind(split_summary(summary).kind)[0])
 
     def bring_back(self, check: Callable[[], None]) -> bool:
         """Bring an open Calculator to the front. False if there is none, or Windows refuses."""
@@ -788,6 +799,7 @@ class Controller(QObject):
         if approval is None or approval.command.cid != cid or not self.running:
             return
         self.card = None  # a card is answered once
+        self.readout.stop()
         command = approval.command
         self.audit.write("review.approved", "user", cid=cid)
         self.link.send(p.ConfirmReply(ref=cid, decision="approve"))
@@ -837,17 +849,23 @@ class Controller(QObject):
         ended = "Finished, but not every step succeeded." if troubled else "Done."
         if failed:
             ended = "I could not finish that."
+        answer = self.receipts.answer(self.last_say)
+        said = answer.split(HEADING)[0].strip() or ended  # the step list is for reading, not hearing
+        if failed and not troubled and said != ended:
+            said = f"{ended} {said}"
         failed = failed or troubled
         self.audit.write("task.done", "agent", failed=failed)
         self.shell.cursor.set_state(CursorState.ERROR if failed else CursorState.DONE)
-        self.shell.bar.set_answer(self.receipts.answer(self.last_say))
+        self.shell.bar.set_answer(answer)
         self.message(ended)
+        self.readout.say(said)
         print(f"updraft: {self.last_say}", flush=True)
         self.finish_exit(failed=failed)
 
     def interrupt(self, kind: str, text: str, *, failed: bool = True) -> None:
         if kind != "mouse":  # after Stop or Esc twice, what is typed next is a new task
             self.paused_at, self.follow_up = -REDIRECT_S, False
+        self.readout.stop()
         was_running = self.running
         if was_running and kind == "mouse":
             self.paused_at = time.monotonic()
@@ -917,6 +935,7 @@ class Controller(QObject):
 
     def shutdown(self) -> None:
         self.running = False
+        self.readout.stop()
         self.tracker.stop()
         self.voice.cancel()
         self.hotkey.close()

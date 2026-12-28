@@ -131,7 +131,7 @@ def test_inv2_a_stop_is_seen_between_files(tmp_path: Path) -> None:
 def test_inv12_only_a_mouse_pause_lets_the_next_words_add_to_the_task(kind: str, kept: bool) -> None:
     host = SimpleNamespace(
         running=False, paused_at=time.monotonic(), follow_up=True, run_id=1, starting=False,
-        pending={}, card=None, message=lambda _: None,
+        pending={}, card=None, message=lambda _: None, readout=SimpleNamespace(stop=lambda: None),
         guard=SimpleNamespace(disarm=lambda: None), unsure=SimpleNamespace(stop=lambda: None),
         link=SimpleNamespace(send=lambda _: None),
         shell=SimpleNamespace(pause=lambda: None, cursor=SimpleNamespace(set_state=lambda _: None)),
