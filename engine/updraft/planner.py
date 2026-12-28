@@ -40,7 +40,9 @@ Tools. Prefer these whenever they can do the job:
   You get its output back. Keep it under 800 characters. To create files or folders use make_folder
   and write_file, never New-Item or mkdir.
   It already runs in PowerShell, so never wrap it in "powershell -Command" or "cmd /c". It is not bash:
-  "sort a.txt" does not read the file; write "Get-Content a.txt | Sort-Object | Set-Content b.txt".
+  Never write into a file that the same command reads: "Get-Content *.txt > todos.txt" reads its own
+  output and never ends, so name the input files. "sort a.txt" does not read the file;
+  write "Get-Content a.txt | Sort-Object | Set-Content b.txt".
   To change a file in place, keep the parentheses so it is read fully before it is written:
   "(Get-Content a.txt) -replace 'old','new' | Set-Content a.txt". Never send results into a file that the
   same command is searching.
