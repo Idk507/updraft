@@ -22,7 +22,7 @@ MAX_TEXT = 300  # characters kept of the user's words and of the result
 
 ASKS = {"history", "show history", "show my history"}
 TODAY = {"what did you do today", "what have you done today"}
-_FIND = re.compile(r"(?:find|search) in (?:my )?history:?\s+(.+)", re.IGNORECASE | re.DOTALL)
+_FIND = re.compile(r"(?:find|search) in (?:my )?history:?\s+(?:for\s+)?(.+)", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class History:
 
     def _lines(self) -> list[str]:
         try:
-            return self.path.read_text(encoding="utf-8").split("\n")
+            return self.path.read_text(encoding="utf-8", errors="replace").split("\n")
         except FileNotFoundError:
             return []
 
@@ -76,7 +76,7 @@ class History:
             new = self.path.with_suffix(".tmp")
             new.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
             os.replace(new, self.path)
-        except (OSError, UnicodeError) as exc:
+        except OSError as exc:
             print(f"history not written: {type(exc).__name__}", file=sys.stderr)
 
     def command(self, text: str) -> str | None:
@@ -87,7 +87,7 @@ class History:
             return None
         try:
             found = self.entries()
-        except (OSError, UnicodeError):
+        except OSError:
             return f"I could not read the history file: {self.path}"
         if word in TODAY:
             today = datetime.date.today().isoformat()

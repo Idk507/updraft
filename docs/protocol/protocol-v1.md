@@ -41,7 +41,7 @@ fixtures in `fixtures/`; round-trip tests in `shared/tests/`.
 | `actions` | Planner lines ready | `batch_id`, `commands[]` {cid, kind, args, target?, precondition?, reversibility (`R0`/`R1`/`R2`), origin_tags[], verdict} |
 | `confirm.request` | Gate says confirm | `ref` (cid), `summary`, `details`, `countdown_s` (default 5) |
 | `draw` | Overlay annotation | `shapes[]` {kind (cursor/circle/arrow/rect/label/score), coords, text?, ttl_ms}, `teach?` |
-| `say` | Spoken or shown reply | `text`, `speak` (bool) |
+| `say` | Spoken or shown reply | `text`, `speak` (bool), `own` (bool, default false: the engine's own words, not a model answer) |
 | `uia.query` | Engine needs detail | `selector` or `eid`, `depth` |
 | `watch.register` | Trigger-gate condition | `wid`, `predicate` {kind (uia_event/pixel_change/window_title), args}, `timeout_ms` |
 | `state` | Session state changes | `state` (Idle/Listening/Planning/Acting/Verifying/Paused/Confirming/Done), `task?`, `failed?` (with Done: the engine gave the task up) |

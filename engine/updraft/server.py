@@ -38,8 +38,12 @@ from updraft.speech import SpeechError, Transcriber
 MAX_STEPS = 40
 MAX_SAME = 3  # the same step this often in a row, with nothing changing on screen: stop
 MAX_DENIALS = 3
+ONCE = re.compile(
+    r"\b(?:save|send|submit|buy|apply|post|pay|order)\b", re.IGNORECASE
+)  # pressed once is enough
 MAX_PAGE = 6000  # characters of a page kept for later steps
 ALREADY_TYPED = "That text is already typed, so I stopped rather than type it twice."
+PRESSED_ONCE = "I pressed it once; nothing changed after that, so I did not press it again."
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
 Send = Callable[[p.messages.Body], Awaitable[None]]
@@ -134,7 +138,9 @@ class Session:
         self._memory = memory
         self._log = log
         self._routines = routines
-        self._worked = ""  # the words of the last task that worked, if they were typed
+        self._worked = ""  # the words of the last task, if it worked and they were typed
+        self._open = False  # a real task has started and is not in the history yet
+        self._trouble = False  # a step of this task was refused or did not work
         self._recalled: list[str] = []  # remembered facts that bear on this task
         self._send = send
         self._speech = speech
@@ -154,6 +160,7 @@ class Session:
             None  # the box the last step typed in, and what
         )
         self._planned: p.UiaSnapshot | None = None  # the look the queue was planned from
+        self._at: tuple[int, int, int, int] | None = None  # where the last sent step's control was
         self._same = 0  # how often it was sent in a row without changing anything
         self.tainted = False  # this task has read outside text: tools and risky typing now ask (INV-7)
         self._reading: set[str] = set()  # cids of commands whose output is untrusted text
@@ -192,6 +199,8 @@ class Session:
                     self.task = f"{self.task}\n{text}"
                     self.history.append("The user stopped you to add the last line of the task: do that now.")
                 elif not resume:
+                    self._stopped("Stopped before it was finished.")  # one that was left running or paused
+                    self._trouble = False
                     self.task, self.history, self.tainted = text, [], False
                     self._pages = {}
                     self.voice = source == "voice"
@@ -202,8 +211,9 @@ class Session:
                 reply = self._own(text, spoken=source == "voice", follow_up=follow_up)
                 if reply is not None:  # no look at the screen and no model
                     self._instant = None
-                    await self._end(reply)
+                    await self._end(reply, own=True)
                     return
+                self._open, self._worked = True, ""
                 self._recalled = self._memory.relevant(self.task or "") if self._memory else []
             case p.UiaSnapshot():
                 if self._active and not self._pending and (self._job is None or self._job.done()):
@@ -219,6 +229,7 @@ class Session:
                 if status != "ok":
                     self._queue = []
                 if what is not None:
+                    self._trouble = self._trouble or status != "ok"
                     typing = self._typing.pop(ref, None)
                     self._typed = typing if status == "ok" else None
                     clicked = self._clicking.pop(ref, None)
@@ -245,10 +256,13 @@ class Session:
                 if ref in self._pending and decision != "approve":
                     self.history.append(f"{self._pending[ref]} -> the user did not allow this")
                     self._cancel()
+                    self._stopped("You did not allow a step.")
                     await self._send(p.Say(text="Cancelled. I did not do that."))
                     await self._send(p.State(state="Done", task=self.task))
-            case p.UserInterrupt():
+            case p.UserInterrupt(kind=kind, state=state):
                 self._cancel()
+                if state == "stopped" or kind in {"stop_button", "esc_esc"}:  # others may be continued
+                    self._stopped("Stopped before it was finished.")
             case _:
                 pass
 
@@ -287,17 +301,25 @@ class Session:
             reply = self._memory.command(text, spoken=spoken)
         return reply or instant.answer(text)
 
+    def _stopped(self, why: str) -> None:
+        """A task that ends without the engine finishing it still goes in the history, once."""
+        if self._open and self._log:
+            self._log.add(self.task or "", ok=False, result=why)
+        self._open = False
+
     async def _finish(self, text: str, *, failed: bool = False) -> None:
         """The end of a real task: it goes in the history, and can be saved as a routine if it worked."""
+        ok = not failed and not self._trouble
         if self._log:
-            self._log.add(self.task or "", ok=not failed, result=text)
-        if not failed:
+            self._log.add(self.task or "", ok=ok, result=text)
+        self._open = False
+        if ok:
             self._worked = "" if self.voice else self.task or ""
         await self._end(text, failed=failed)
 
-    async def _end(self, text: str, *, failed: bool = False) -> None:
+    async def _end(self, text: str, *, failed: bool = False, own: bool = False) -> None:
         self._active = False
-        await self._send(p.Say(text=text))
+        await self._send(p.Say(text=text, own=own))
         await self._send(p.State(state="Done", task=self.task, failed=failed))
 
     async def _plan(self, snapshot: p.UiaSnapshot, generation: int) -> None:
@@ -374,7 +396,7 @@ class Session:
             return
         quick, self._instant = self._instant, None  # the first look only
         queued = self._queued(snapshot)
-        repeated = reopened = False
+        repeated = reopened = pressed = False
         for _ in range(MAX_DENIALS):
             if self._steps >= MAX_STEPS:
                 await self._finish(f"Stopped after {MAX_STEPS} steps without finishing.", failed=True)
@@ -421,10 +443,11 @@ class Session:
                 await self._finish(step.say, failed=step.failed)
                 return
             if command.verdict == "deny":
+                self._trouble = True
                 self.history.append(f"{step.say} -> refused by the safety rules: {review.reason}")
                 # Sent only so the host can write it to the audit log (INV-10). The host never runs a deny.
                 await self._send(p.Actions(batch_id=f"b{self._steps}", commands=[command]))
-                repeated = reopened = False
+                repeated = reopened = pressed = False
                 continue
             typing = _typing(command, snapshot)
             if typing is not None and typing == self._typed:
@@ -448,8 +471,17 @@ class Session:
                         f"{', '.join(items)}) and a second click would close it. Click one of its items."
                     )
                     continue
-            what = next((e.name for e in snapshot.elements if e.eid == command.target), "")
-            this = (command.kind, json.dumps(command.args, sort_keys=True), what)
+            box = next((e for e in snapshot.elements if e.eid == command.target), None)
+            this = (command.kind, json.dumps(command.args, sort_keys=True), box.name if box else "")
+            again = this == self._last and box is not None and box.bounds == self._at
+            if click and self._clicked and again and self._changed == [changes.NOTHING]:
+                if click[0] in {"Button", "SplitButton", "MenuItem", "Hyperlink"} and ONCE.search(click[1]):
+                    pressed = True
+                    self.history.append(
+                        f"{step.say} -> not sent: that was pressed just now and nothing changed on screen. "
+                        "If the screen shows what was asked for, reply done."
+                    )
+                    continue
             # Zero again whenever the screen changed (see handle), so this counts only steps without effect.
             self._same = self._same + 1 if this == self._last else 1
             self._last = this
@@ -458,8 +490,7 @@ class Session:
                     "I kept trying the same step and nothing changed, so I stopped.", failed=True
                 )
                 return
-            self._seen = snapshot
-            box = next((e for e in snapshot.elements if e.eid == command.target), None)
+            self._seen, self._at = snapshot, box.bounds if box else None
             typed_text = str(command.args.get("text", ""))
             self._typed_into = ((box.type, box.name), typed_text) if command.kind == "type" and box else None
             if from_model:
@@ -492,6 +523,8 @@ class Session:
         if generation == self._generation:
             if repeated:
                 await self._finish(ALREADY_TYPED, failed=True)
+            elif pressed:
+                await self._finish(PRESSED_ONCE, failed=True)
             elif reopened:
                 await self._finish("The menu is open, but I could not pick from it.", failed=True)
             else:

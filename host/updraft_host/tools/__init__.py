@@ -60,6 +60,8 @@ _SECRET_VALUE = re.compile(
     r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
     r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
 )
+# The apps _open hands a file or folder to. Any other is only started.
+TAKES_A_PATH = frozenset({"explorer", "vscode", "notepad", "paint", "chrome"})
 
 
 def redact(text: str) -> str:
@@ -433,6 +435,11 @@ class ToolRunner:
                 path = self.resolve(path).as_uri()
             browser.open_own(path)
             return "Chrome is open"
+        if path and (app not in TAKES_A_PATH or is_web_address(path)):
+            self.started = False  # said, not dropped: the app would open without it and look like a success
+            raise Precondition(
+                "I can only open a file or folder with explorer, vscode, notepad, paint or chrome"
+            )
         target = str(self.resolve(path)) if path else ""
         if app in KNOWN_APPS:
             argv = _app_command(app)

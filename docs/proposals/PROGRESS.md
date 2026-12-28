@@ -22,7 +22,7 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
-- 2026-12-28: built task history (`history`, `find in history X`), typed routines (`save that as monday`,
+- 2026-12-28: built task history (`history`, `find in history X`), typed routines (`save that as routine monday`,
   `run monday`), a Memory tab in Settings, drag and drop (always a Confirm card) and optional spoken replies.
   Listing the work folder with `list_folder` no longer marks a task. Live test of the built app: history, routines,
   Memory tab, drag and typing worked; a routine could press Save three times and a drag could be reported failed

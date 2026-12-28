@@ -2,6 +2,7 @@
 
 import updraft_protocol as p
 from test_engine_session import Scripted, drive, settle, snapshot
+from updraft.server import Session
 
 TYPE = '{"say":"Typing Alice","kind":"type","target":"e3","text":"Alice"}'
 DONE = '{"kind":"done","say":"ok"}'
@@ -76,3 +77,70 @@ async def test_the_same_button_can_be_clicked_again_when_it_opened_nothing() -> 
     await session.handle(menu())
     await settle(session)
     assert len([m for m in sent if isinstance(m, p.Actions)]) == 2
+
+
+SAVE = '{"say":"Clicking Save","kind":"click","target":"e1"}'
+
+
+def clicks(sent: list[p.messages.Body]) -> int:
+    return len([c for m in sent if isinstance(m, p.Actions) for c in m.commands])
+
+
+async def after_save(
+    *answers: str, status: str = "ok", now: p.UiaSnapshot | None = None
+) -> tuple[Session, list[p.messages.Body]]:
+    """Save was clicked once; ``now`` is the look after it."""
+    session, sent = await drive(Scripted(SAVE, *answers))
+    await settle(session)
+    await session.handle(p.ActionResult(ref="c1", status=status))  # type: ignore[arg-type]
+    await session.handle(now or snapshot())
+    await settle(session)
+    return session, sent
+
+
+async def test_save_is_not_pressed_again_when_nothing_changed_and_the_model_can_finish() -> None:
+    session, sent = await after_save(SAVE, DONE)
+    assert clicks(sent) == 1
+    assert "not sent" in session.history[-1] and "done" in session.history[-1]
+    assert isinstance(sent[-1], p.State) and sent[-1].state == "Done" and not sent[-1].failed
+
+
+async def test_a_model_that_keeps_pressing_save_is_stopped_after_one_press() -> None:
+    _, sent = await after_save(SAVE, SAVE, SAVE)
+    assert clicks(sent) == 1
+    said = [m.text for m in sent if isinstance(m, p.Say)][-1]
+    assert said == "I pressed it once; nothing changed after that, so I did not press it again."
+    assert isinstance(sent[-1], p.State) and sent[-1].failed
+
+
+async def test_save_is_pressed_again_when_it_failed_or_the_screen_changed() -> None:
+    _, sent = await after_save(SAVE, status="error")
+    assert clicks(sent) == 2
+    base = snapshot()
+    named = base.elements[2].model_copy(update={"value": "Alice"})
+    _, sent = await after_save(SAVE, now=base.model_copy(update={"elements": [*base.elements[:2], named]}))
+    assert clicks(sent) == 2
+
+
+async def test_another_button_of_the_same_name_may_be_pressed() -> None:
+    base = snapshot()
+    twin = base.elements[0].model_copy(update={"eid": "e9", "bounds": (0, 50, 10, 60)})
+    two = base.model_copy(update={"elements": [*base.elements, twin]})
+    session, sent = await drive(Scripted(SAVE, SAVE.replace("e1", "e9")), two)
+    await settle(session)
+    await session.handle(p.ActionResult(ref="c1", status="ok"))
+    await session.handle(two)
+    await settle(session)
+    assert clicks(sent) == 2
+
+
+async def test_a_button_that_only_contains_such_a_word_may_be_pressed_again() -> None:
+    base = snapshot()
+    border = base.elements[0].model_copy(update={"name": "Border"})
+    look = base.model_copy(update={"elements": [border]})
+    session, sent = await drive(Scripted(SAVE, SAVE), look)
+    await settle(session)
+    await session.handle(p.ActionResult(ref="c1", status="ok"))
+    await session.handle(look)
+    await settle(session)
+    assert clicks(sent) == 2

@@ -50,6 +50,7 @@ class Host:
         self.saw_page = False
         self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "make a note", ""
+        self.last_own = False
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
         self.spent, self.card = "", None

@@ -126,6 +126,7 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
         "hover": "point at",
         "type": "type into",
         "scroll": "scroll",
+        "drag": "drag",
     }.get(command.kind, "act on")
     element = next((e for e in snapshot.elements if e.eid == command.target), None)
     if element is None:
@@ -167,6 +168,8 @@ class Receipt:
     what: str
     outcome: Outcome | None = None  # None: still waiting for the card, the user's hands or the result
     dispatched: bool = False
+    dragged: tuple[str, str] | None = None  # type and name of what a drag picks up, if it has a name
+    nowhere: bool = False  # a drag onto a control that was not on the screen
 
 
 @dataclass
@@ -176,7 +179,13 @@ class Receipts:
     items: list[Receipt] = field(default_factory=list)
 
     def add(self, command: Command, snapshot: UiaSnapshot) -> None:
-        self.items.append(Receipt(command.cid, describe(command, snapshot)))
+        receipt = Receipt(command.cid, describe(command, snapshot))
+        if command.kind == "drag":
+            source = next((e for e in snapshot.elements if e.eid == command.target), None)
+            if source is not None and source.name.strip():  # ids are numbered afresh with every look
+                receipt.dragged = (source.type, source.name)
+            receipt.nowhere = all(e.eid != command.args.get("to") for e in snapshot.elements)
+        self.items.append(receipt)
 
     def _open(self, cid: str) -> Receipt | None:
         # Command ids start again after "continue", so the newest unsettled one is meant.
@@ -200,7 +209,14 @@ class Receipts:
 
     @property
     def troubled(self) -> bool:
-        return any(r.outcome is not Outcome.DONE for r in self.items)
+        moved: set[tuple[str, str]] = set()
+        for r in self.items:
+            if r.outcome is Outcome.DONE:
+                if r.dragged:
+                    moved.add(r.dragged)
+            elif not (r.outcome is Outcome.REFUSED and r.nowhere and r.dragged in moved):
+                return True  # a refused drag to nowhere, after the same thing was dropped, changes nothing
+        return False
 
     @property
     def worth_showing(self) -> bool:
@@ -228,14 +244,15 @@ class Receipts:
             lines.append(f"- {steps} more steps not listed{note}")
         return lines
 
-    def answer(self, model_text: str) -> str:
-        """The Markdown the user sees: any trouble first, the model's words, then the host's own record."""
+    def answer(self, model_text: str, *, own: bool = False) -> str:
+        """The Markdown the user sees: any trouble first, the model's words, then the host's own record.
+        ``own``: the engine wrote the text itself, so it is no claim that needs the "nothing ran" note."""
         parts = [TROUBLE] if self.troubled else []
         if model_text.strip():
             said = _OWN_HEADING.sub("The model's own list, not checked:", model_text.strip())
             parts.append(_close_fence(said))
         ran = any(r.dispatched for r in self.items)
-        if not ran and (self.items or _CLAIM.search(model_text)):
+        if not own and not ran and (self.items or _CLAIM.search(model_text)):
             parts.append(NOTHING_RAN)
         if self.items:
             parts.append(HEADING + "\n\n" + "\n".join(self._lines()))

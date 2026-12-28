@@ -11,6 +11,7 @@ from updraft.routines import Routines
 from updraft.server import Session
 
 OK = '{"say":"Opened the report.","kind":"done"}'
+CLICK = '{"say":"Pressing it","kind":"click","target":"e1"}'
 
 
 class Desk:
@@ -18,6 +19,7 @@ class Desk:
 
     def __init__(self, folder: Path) -> None:
         self.reply, self.prompts, self.sent = OK, list[str](), list[p.messages.Body]()
+        self.replies = list[str]()  # said first, before ``reply``
         self.log = History(folder / "updraft-history.jsonl")
         self.routines = Routines(folder / "updraft-routines.md")
         memory = Memory(folder / "updraft-memory.md")
@@ -25,7 +27,7 @@ class Desk:
 
     async def complete(self, messages: list[dict[str, Any]], skip: str = "") -> str:
         self.prompts.append(messages[-1]["content"])
-        return self.reply
+        return self.replies.pop(0) if self.replies else self.reply
 
     async def _send(self, body: p.messages.Body) -> None:
         self.sent.append(body)
@@ -35,11 +37,15 @@ class Desk:
         self.sent.clear()
         self.prompts.clear()
         await self.session.handle(p.TextInput(text=text, source=source, follow_up=follow_up))  # type: ignore[arg-type]
+        await self.look()
+        return "\n".join(m.text for m in self.sent if isinstance(m, p.Say))
+
+    async def look(self) -> None:
         window = p.WindowInfo(hwnd=1, title="Fixture", process="python.exe")
-        await self.session.handle(p.UiaSnapshot(id="look-1", window=window, elements=[]))
+        button = p.Element(eid="e1", type="Button", name="One", bounds=(0, 0, 9, 9))
+        await self.session.handle(p.UiaSnapshot(id="look-1", window=window, elements=[button]))
         if self.session._job is not None:
             await self.session._job
-        return "\n".join(m.text for m in self.sent if isinstance(m, p.Say))
 
 
 @pytest.fixture
@@ -77,14 +83,85 @@ async def test_history_keeps_no_secrets_and_is_capped(desk: Desk) -> None:
     assert desk.log.entries()[-1].task == f"task {MAX_ENTRIES + 4}"
 
 
-async def test_a_broken_history_file_does_not_stop_a_task_or_get_written_over(desk: Desk) -> None:
-    desk.log.path.write_text("x\n", encoding="utf-16")
-    before = desk.log.path.read_bytes()
-    assert await desk.tell("open the report") == "Opened the report."
-    assert "could not read" in await desk.tell("history")
-    assert desk.log.path.read_bytes() == before
+async def test_one_bad_byte_costs_one_line_of_the_history_at_most(desk: Desk) -> None:
+    await desk.tell("open the budget")
+    with desk.log.path.open("ab") as file:
+        file.write(b"\xff not json\n")
+    await desk.tell("open the report")
+    assert [entry.task for entry in desk.log.entries()] == ["open the budget", "open the report"]
+    assert "open the budget" in await desk.tell("history")
+
+
+async def test_a_history_that_cannot_be_read_does_not_stop_a_task(desk: Desk) -> None:
     desk.log.path.write_text('not json\n[1]\n{"at":3}\n', encoding="utf-8")
     assert desk.log.entries() == []
+    desk.log.path.unlink()
+    desk.log.path.mkdir()
+    assert await desk.tell("open the report") == "Opened the report."
+    assert "could not read" in await desk.tell("history")
+
+
+async def test_a_history_search_may_say_for(desk: Desk) -> None:
+    await desk.tell("open the sales report")
+    assert "sales report" in await desk.tell("search in history for sales") and not desk.prompts
+
+
+@pytest.mark.parametrize("status", ["error", "blocked", "precondition_failed"])
+async def test_a_task_with_a_step_that_did_not_work_is_not_ok(desk: Desk, status: str) -> None:
+    desk.reply = CLICK
+    await desk.tell("press it")
+    await desk.session.handle(p.ActionResult(ref="c1", status=status))  # type: ignore[arg-type]
+    desk.reply = OK
+    await desk.look()
+    assert [entry.ok for entry in desk.log.entries()] == [False]
+    assert "nothing" in (await desk.tell("save that as routine good")).lower()
+    await desk.tell("open the report")  # the next task starts clean
+    assert [entry.ok for entry in desk.log.entries()] == [False, True]
+
+
+async def test_a_task_with_a_refused_step_is_not_ok(desk: Desk) -> None:
+    desk.replies = ['{"say":"Opening Run","kind":"press","keys":"win+r"}']
+    await desk.tell("open the report")
+    assert [entry.ok for entry in desk.log.entries()] == [False]
+    assert "nothing" in (await desk.tell("save that as routine good")).lower()
+
+
+async def test_a_declined_card_is_logged_once_as_not_ok(desk: Desk) -> None:
+    desk.reply = '{"say":"x","kind":"shell","command":"Remove-Item a.txt"}'
+    await desk.tell("tidy up")
+    await desk.session.handle(p.ConfirmReply(ref="c1", decision="cancel"))
+    await desk.session.handle(p.UserInterrupt(kind="stop_button", state="paused"))  # as the host does
+    assert [(entry.task, entry.ok) for entry in desk.log.entries()] == [("tidy up", False)]
+
+
+async def test_a_stopped_task_is_logged_and_a_paused_one_only_once_it_is_left(desk: Desk) -> None:
+    desk.reply = CLICK
+    await desk.tell("press it")
+    await desk.session.handle(p.UserInterrupt(kind="stop_button", state="paused"))
+    assert [(entry.task, entry.ok) for entry in desk.log.entries()] == [("press it", False)]
+    await desk.tell("press the other")
+    await desk.session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    assert len(desk.log.entries()) == 1  # it may still be continued
+    assert "press the other" in await desk.tell("history")
+    await desk.session.handle(p.UserInterrupt(kind="stop_button", state="stopped"))
+    assert len(desk.log.entries()) == 2
+
+
+async def test_a_paused_task_that_is_continued_is_logged_once(desk: Desk) -> None:
+    desk.reply = CLICK
+    await desk.tell("press it")
+    await desk.session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    desk.reply = OK
+    await desk.tell("continue")
+    assert [(entry.task, entry.ok) for entry in desk.log.entries()] == [("press it", True)]
+
+
+@pytest.mark.parametrize("ask", ["history", "list routines", "remember that I like tea", "what time is it"])
+async def test_only_replies_made_without_the_model_are_marked_own(desk: Desk, ask: str) -> None:
+    await desk.tell(ask)
+    assert [m.own for m in desk.sent if isinstance(m, p.Say)] == [True]
+    await desk.tell("open the report")
+    assert [m.own for m in desk.sent if isinstance(m, p.Say)] == [False]
 
 
 async def test_history_is_never_given_to_the_planner(desk: Desk) -> None:
@@ -97,7 +174,7 @@ async def test_history_is_never_given_to_the_planner(desk: Desk) -> None:
 
 async def test_a_routine_is_saved_run_listed_and_forgotten(desk: Desk) -> None:
     await desk.tell("open D:\\new: report\nthen read it")
-    assert "Saved" in await desk.tell("Save that as Monday report") and not desk.prompts
+    assert "Saved" in await desk.tell("Save that as routine Monday report") and not desk.prompts
     for text in ("run monday report", "Monday Report."):
         await desk.tell(text)
         assert desk.session.task == "open D:\\new: report\nthen read it" and desk.prompts
@@ -107,6 +184,21 @@ async def test_a_routine_is_saved_run_listed_and_forgotten(desk: Desk) -> None:
     assert desk.routines.all() == {}
     await desk.tell("run monday report")
     assert desk.session.task == "run monday report" and desk.prompts  # an ordinary task again
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "save that as routine tea",
+        "save that as a routine called tea",
+        "Save that as my tea routine.",
+        "please save routine tea",
+    ],
+)
+async def test_the_ways_to_save_a_routine(desk: Desk, text: str) -> None:
+    await desk.tell("open the tea page")
+    assert "run tea" in await desk.tell(text) and not desk.prompts
+    assert desk.routines.all() == {"tea": "open the tea page"}
 
 
 async def test_a_routine_starts_a_new_task_even_when_one_was_paused(desk: Desk) -> None:
@@ -124,22 +216,29 @@ async def test_a_routine_goes_through_the_gate(desk: Desk) -> None:
     assert command.verdict == "confirm"
 
 
-async def test_only_the_last_task_that_worked_is_saved(desk: Desk) -> None:
-    assert "nothing" in (await desk.tell("save that as early")).lower()
+async def test_a_task_that_failed_or_was_stopped_leaves_nothing_to_save(desk: Desk) -> None:
+    assert "nothing" in (await desk.tell("save that as routine early")).lower()
     await desk.tell("open the report")
     desk.reply = '{"say":"No.","kind":"done","failed":true}'
     await desk.tell("open the budget")
     await desk.tell("history")
-    await desk.tell("save that as good")
-    assert desk.routines.all() == {"good": "open the report"}
+    assert "nothing" in (await desk.tell("save that as routine good")).lower()
+    desk.reply = OK
+    await desk.tell("open the report")
+    await desk.tell("history")  # a question is not a task
+    desk.reply = CLICK
+    await desk.tell("press it")
+    await desk.session.handle(p.UserInterrupt(kind="stop_button", state="paused"))
+    assert "nothing" in (await desk.tell("save that as routine good")).lower()
+    assert desk.routines.all() == {}
 
 
 async def test_inv7_voice_never_saves_runs_or_forgets_a_routine(desk: Desk) -> None:
     await desk.tell("open the report", source="voice")
-    await desk.tell("save that as spoken")  # typed, but the words were a transcript
+    await desk.tell("save that as routine spoken")  # typed, but the words were a transcript
     assert desk.routines.all() == {}
     await desk.tell("open the report")
-    await desk.tell("save that as spoken", source="voice")
+    await desk.tell("save that as routine spoken", source="voice")
     assert desk.routines.all() == {}
     desk.routines.save("tea", "open the tea page")
     for text in ("run tea", "tea", "forget routine tea"):
@@ -150,7 +249,7 @@ async def test_inv7_voice_never_saves_runs_or_forgets_a_routine(desk: Desk) -> N
 
 async def test_inv7_a_model_reply_never_saves_a_routine(desk: Desk) -> None:
     await desk.tell("open the report")
-    desk.reply = '{"say":"save that as evil","kind":"done"}'
+    desk.reply = '{"say":"save that as routine evil","kind":"done"}'
     await desk.tell("read this page")
     assert desk.routines.all() == {}
 
@@ -158,11 +257,21 @@ async def test_inv7_a_model_reply_never_saves_a_routine(desk: Desk) -> None:
 @pytest.mark.parametrize("name", ["mute", "open notepad", "history", "continue", "run tea", "forget all"])
 async def test_a_name_that_already_means_something_is_refused(desk: Desk, name: str) -> None:
     await desk.tell("open the report")
-    assert "another name" in await desk.tell(f"save that as {name}")
+    assert "another name" in await desk.tell(f"save that as routine {name}")
     assert desk.routines.all() == {}
 
 
-@pytest.mark.parametrize("text", ["save that as report.docx", "save that as a pdf", "run the tests"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "save that as report.docx",
+        "save that as a pdf",
+        "save that as pdf file",
+        "save that as my new resume",
+        "save that as draft",
+        "run the tests",
+    ],
+)
 async def test_tasks_still_go_to_the_model(desk: Desk, text: str) -> None:
     await desk.tell("open the report")
     await desk.tell(text)
@@ -171,18 +280,18 @@ async def test_tasks_still_go_to_the_model(desk: Desk, text: str) -> None:
 
 async def test_saving_a_file_in_a_paused_task_is_not_a_routine(desk: Desk) -> None:
     await desk.tell("open the report")
-    await desk.tell("save that as draft", follow_up=True)
+    await desk.tell("save that as routine draft", follow_up=True)
     assert desk.prompts and desk.routines.all() == {}
 
 
 async def test_a_routine_keeps_no_secret_and_an_unreadable_file_is_left_alone(desk: Desk) -> None:
     await desk.tell("log in with password hunter2")
-    await desk.tell("save that as login")
+    await desk.tell("save that as routine login")
     assert not desk.routines.path.exists()
     desk.routines.path.write_text("- a: b\n", encoding="utf-16")
     before = desk.routines.path.read_bytes()
     await desk.tell("open the report")
-    assert "nothing changed" in await desk.tell("save that as good")
+    assert "nothing changed" in await desk.tell("save that as routine good")
     assert desk.routines.path.read_bytes() == before
 
 

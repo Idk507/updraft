@@ -86,14 +86,15 @@ SAFE_KEYS = frozenset(
         "enter", "tab", "shift+tab", "backspace", "delete", "space", "up", "down", "left", "right",
         "home", "end", "pageup", "pagedown", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+end", "ctrl+home",
         "escape", "ctrl+tab", "ctrl+shift+tab", "volumeup", "volumedown", "volumemute",
+        "medianext", "mediaprev", "mediaplaypause",
     }
 )  # fmt: skip
 BROWSERS = frozenset(
     {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe",
      "chromium.exe", "librewolf.exe", "zen.exe", "iexplore.exe"}
 )  # fmt: skip
-# New tab, address bar, find in page. In another app the same keys can do anything, so only here.
-BROWSER_KEYS = frozenset({"ctrl+t", "ctrl+l", "ctrl+f"})
+# New tab, address bar, find in page, print. In another app the same keys can do anything, so only here.
+BROWSER_KEYS = frozenset({"ctrl+t", "ctrl+l", "ctrl+f", "ctrl+p"})
 # Home pages whose address does not follow from the name the user says.
 SITES = {
     "gmail": "mail.google.com", "google calendar": "calendar.google.com", "google drive": "drive.google.com",
@@ -117,7 +118,7 @@ MAIL_SERVICES = frozenset({"gmail", "outlook"})
 MAX_EMAIL = 3000  # subject and body together: they travel in the address of the compose page
 MAX_WAIT_S = 10
 MAX_ROW_LABEL = 40
-CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n"})
+CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n", "ctrl+c"})
 # INV-7: typed values that could become a URL, path, address, script or amount.
 RISKY_VALUES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a web address", re.compile(r"(https?://|\bwww\.)\S+", re.IGNORECASE)),
@@ -181,6 +182,10 @@ _ARG = (
     r"|~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
     r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
 )  # a plain path: no options, no spaces, no drive letters
+_INSIDE = (  # the same, only inside the work folder
+    r"(?:'[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*'|\"[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*\""
+    r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
+)
 # Everyday commands that run without a card. One command, literal spaces, no pipes, quotes or variables.
 # Anything that removes or overwrites is not in here, so it asks.
 DOCKER_QUIET = re.compile(
@@ -197,6 +202,9 @@ KNOWN_SAFE_COMMAND = re.compile(
     rf"|(?:Move-Item|Rename-Item)(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_ARG}"
     rf"(?:[ ]+-(?:Destination|NewName))?[ ]+{_ARG}"
     rf"|(?:mkdir|md)[ ]+{_ARG}"
+    # Without -Force or -Update it fails when the archive is already there, so nothing is replaced.
+    rf"|Compress-Archive(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_INSIDE}(?:[ ]+-DestinationPath)?[ ]+{_INSIDE}"
+    r"|(?-i:rundll32\.exe user32\.dll,LockWorkStation)"  # locks the screen; only written exactly so
     r"|Get-(?:Process|Service|ChildItem|Content|Item|Location|Date|Volume|PSDrive|ComputerInfo|Disk"
     r"|NetAdapter|NetIPAddress|Command|Help|Host|Uptime)"
     rf"(?:[ ]+(?:-?[A-Za-z0-9_.-][A-Za-z0-9_.\\/-]*|{_ARG}))*",
@@ -641,7 +649,11 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 and ".." not in line
                 and not reaches
                 and (
-                    not re.match(r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone", safe, re.IGNORECASE)
+                    not re.match(
+                        r"(?:New|Move|Rename)-Item|Compress-Archive|mkdir|md\b|git[ ]+clone",
+                        safe,
+                        re.IGNORECASE,
+                    )
                     or _safe_paths(safe)
                 )
             ):
@@ -691,11 +703,14 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(
                     command, "confirm", "R2", "a web address you did not give, opened with your logins"
                 )
-            if path and not plain_relative(path):
+            own = app == "explorer" and user_folder_path(path)  # looking at one of the user's own folders
+            if path and not (plain_relative(path) or own):
                 return _result(command, "confirm", "R2", "this opens something outside the work folder")
             # Handing a FILE to another program can run it. Only a folder, in an app that shows folders, is
             # opened unasked; the host checks on disk that it really is a folder.
-            if path and (app not in {"vscode", "explorer"} or "." in re.split(r"[\\/]+", path)[-1]):
+            if path and (
+                app not in {"vscode", "explorer"} or "." in re.split(r"[\\/]+", path.rstrip("\\/"))[-1]
+            ):
                 return _result(command, "confirm", "R2", "opening a file in an app can run it")
             return _result(command, "allow", "R1", "opening an app")
         case "list_folder":
@@ -812,6 +827,10 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "allow", "R1", "ordinary editing or navigation key")
         if keys in BROWSER_KEYS and snapshot.window.process.lower() in BROWSERS:
             return _result(command, "allow", "R1", "moving around the browser")
+        if keys == "ctrl+c":
+            if focused is not None and TERMINAL_LIKE.search(focused.name):
+                return _result(command, "deny", "R2", "in a terminal this stops the running command")
+            return _result(command, "confirm", "R2", "copying replaces what is on the clipboard")
         if keys in CONFIRM_KEYS:
             return _result(command, "confirm", "R2", f"{keys} can save or send")
         return _result(command, "deny", "R2", f"the key combination {keys!r} is not on the allowed list")

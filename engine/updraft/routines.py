@@ -15,9 +15,13 @@ from updraft import history, instant, memory
 MAX_ROUTINES = 50
 MAX_WORDS = 2000  # characters
 
-# "save that as report.docx" and "save that as a pdf" are tasks, so neither is a name
-_NAME = r"(?!an?\s|pdf$)(\w[\w '-]{0,39})"
-_SAVE = re.compile(rf"(?:please\s+)?save that as {_NAME}", re.IGNORECASE)
+# Only with the word routine: "save that as draft" and "save that as my new resume" are tasks about a file.
+_NAME = r"(\w[\w '-]{0,39})"
+_SAVE = re.compile(
+    rf"(?:please )?(?:save (?:that as )?routine (?:called |named )?{_NAME}"
+    rf"|save that as a routine (?:called|named) {_NAME}|save that as my {_NAME} routine)",
+    re.IGNORECASE,
+)
 _FORGET = re.compile(r"(?:please\s+)?forget (?:the )?routine (.+)", re.IGNORECASE)
 _LIST = {"list routines", "list my routines", "show routines", "show my routines"}
 _VERBS = re.compile(r"(?:run|save|forget|remember|list|find|search)\b", re.IGNORECASE)
@@ -82,7 +86,7 @@ class Routines:
         if len(kept) >= MAX_ROUTINES:
             return f"I can only keep {MAX_ROUTINES} routines. Forget one first."
         self._write({**kept, name: words})
-        how = "Saved" if len(kept) == len(routines) else "Saved over the old one"
+        how = "Saved as a routine" if len(kept) == len(routines) else "Saved over the old routine"
         return f"{how}. Type: run {name}\nIt does: {words}"
 
     def expand(self, text: str) -> str | None:
@@ -96,7 +100,7 @@ class Routines:
 
     def command(self, text: str, last: str, *, follow_up: bool = False) -> str | None:
         """The reply if typed ``text`` is about routines, or None. ``last`` is the last typed task that
-        worked. In a paused task "save that as draft" is about a file, so it goes to the model."""
+        worked. In a paused task the words belong to that task, so saving goes to the model."""
         said = " ".join(text.split()).rstrip(".!?")
         save, forget = None if follow_up else _SAVE.fullmatch(said), _FORGET.fullmatch(said)
         try:
@@ -104,7 +108,11 @@ class Routines:
                 lines = [f"- {name}: {' '.join(words.split())}" for name, words in self.all().items()]
                 return "\n".join(["Your routines:", *lines]) if lines else "You have no routines yet."
             if save:
-                return self.save(save.group(1), last) if last else "There is nothing to save yet."
+                if not last:
+                    return (
+                        "There is nothing to save as a routine: the last task did not work or was not typed."
+                    )
+                return self.save(next(filter(None, save.groups())), last)
             if forget:
                 routines = self.all()
                 kept = {n: w for n, w in routines.items() if _key(n) != _key(forget.group(1))}

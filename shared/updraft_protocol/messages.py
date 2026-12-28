@@ -141,6 +141,7 @@ class Say(_Body):
     type_name: ClassVar[str] = "say"
     text: str
     speak: bool = False
+    own: bool = False  # the engine wrote it itself (a routine, a memory reply), not the model
 
 
 class State(_Body):

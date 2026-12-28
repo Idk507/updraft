@@ -106,6 +106,7 @@ class Host:
         self.saw_page = False
         self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
+        self.last_own = False
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None

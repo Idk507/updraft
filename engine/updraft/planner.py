@@ -49,8 +49,15 @@ Tools. Prefer these whenever they can do the job:
   "docker pull nginx", "git status", "Move-Item report.txt archive", "Rename-Item a.txt b.txt".
   Deleting (Remove-Item name) and anything unusual asks the user first: run it on the exact name,
   there is no need to search for the file first.
+  To zip something in your work folder: "Compress-Archive reports reports.zip".
+  To lock the laptop, exactly: "rundll32.exe user32.dll,LockWorkStation". Then reply done.
+  To set the screen brightness (here to 50 percent; the user is asked first):
+  "Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | \
+Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{Timeout=1;Brightness=50}"
 - {"kind":"open_app","app":"vscode","path":"demo"}  open an app. app is one of vscode, chrome, notepad,
-  calculator, paint, explorer, or the name of another installed app. "path" is optional: a file or folder.
+  calculator, paint, explorer, or the name of another installed app. "path" is optional: a file or folder,
+  only with explorer, vscode, notepad, paint or chrome. Any other app opens without a file; to open a file in
+  its usual app, give its path to explorer. Windows Settings cannot be opened: do it another way, or say so.
 - {"kind":"open_app","app":"chrome","path":"https://www.youtube.com"}  open a site in the user's own Chrome,
   with their logins, to click and type in it. Use it whenever the task is to DO something on a website.
 - {"kind":"browse","query":"weather in Chennai today"}  look something up: search the web and get the
@@ -73,10 +80,14 @@ Clicking and typing, only on controls listed in <screen>:
 - {"kind":"hover","target":"e3"}  point at a control without clicking, for menus and hints that open that way
 - {"kind":"type","target":"e3","text":"Bob","clear":false}  it clicks the field itself first.
   Set "clear" to true only when text already in the field has to be replaced
-- {"kind":"press","keys":"enter"}  also escape, tab, ctrl+tab (next tab), volumeup, volumedown,
-  volumemute (one step each; the reply's target is not needed); in a browser ctrl+t (new tab),
-  ctrl+l (address bar), ctrl+f (find). To go to another address or search the web, press ctrl+t first and type
-  in the empty address bar, rather than replacing the address that is there
+- {"kind":"press","keys":"enter"}  the only keys that exist: enter, escape, tab, shift+tab, space,
+  backspace, delete, up, down, left, right, home, end, pageup, pagedown, ctrl+home, ctrl+end, ctrl+a, ctrl+z,
+  ctrl+y, ctrl+tab (next tab), ctrl+shift+tab, volumeup, volumedown, volumemute, medianext, mediaprev,
+  mediaplaypause (one step each; the reply's target is not needed); ctrl+s, ctrl+n, ctrl+enter and ctrl+c
+  (copy) ask the user first; in a browser also ctrl+t (new tab), ctrl+l (address bar), ctrl+f (find), ctrl+p
+  (print). There is no paste key: use type. For anything else use a button or a menu.
+  To go to another address or search the web, press ctrl+t first and type in the empty address bar,
+  rather than replacing the address that is there
 - {"kind":"scroll","target":"e3","amount":-3}
 
 Finishing:

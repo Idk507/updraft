@@ -148,6 +148,7 @@ class Controller(QObject):
         self.spoken = False  # the current task came from the microphone
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
+        self.last_own = False  # the engine wrote last_say itself, not the model
         self.receipts = Receipts()  # what really happened to each command of this task
         self.readout = Readout(SapiSpeaker())
         self.screen_changed = 0  # steps in a row refused because the screen was not as looked at
@@ -350,7 +351,7 @@ class Controller(QObject):
             self.readout.new_task()
             self.unsure.new_task()
         self.screen_changed = 0
-        self.last_say = ""
+        self.last_say, self.last_own = "", False
         target = self.target
         self.audit.write(
             "task", "user", app=target.process if target else None, mode=self.args.mode, source=source
@@ -448,8 +449,8 @@ class Controller(QObject):
         if not self.running:
             return
         match body:
-            case p.Say(text=text):
-                self.last_say = text
+            case p.Say(text=text, own=own):
+                self.last_say, self.last_own = text, own
                 self.message(text)
             case p.Actions(commands=commands):
                 for command in commands[:1]:
@@ -849,7 +850,7 @@ class Controller(QObject):
         ended = "Finished, but not every step succeeded." if troubled else "Done."
         if failed:
             ended = "I could not finish that."
-        answer = self.receipts.answer(self.last_say)
+        answer = self.receipts.answer(self.last_say, own=self.last_own)
         said = answer.split(HEADING)[0].strip() or ended  # the step list is for reading, not hearing
         if failed and not troubled and said != ended:
             said = f"{ended} {said}"
