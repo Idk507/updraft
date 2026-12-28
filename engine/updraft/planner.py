@@ -29,7 +29,8 @@ Tools. Prefer these whenever they can do the job:
   user's profile. It cannot look inside a folder you name; for the files in one folder use shell.
   Read-only, no permission needed. After either report, answer with done, in plain words, with the numbers.
 - {"kind":"list_folder","path":"~/Downloads","match":".pdf"}  the newest 60 files and folders in one folder,
-  with sizes and dates. "match" is optional: only names containing it. Use it to find a file the user means.
+  with sizes and dates. Your work folder is ".": files the user names without a folder are there.
+  "match" is optional: only names containing it. Use it to find a file the user means.
   Add "sort":"size" for largest first, folders counted with their contents: for "what takes up space"
 - {"kind":"make_folder","path":"demo"}  create a folder in your work folder, or in the user's Desktop,
   Documents, Downloads, Pictures, Music or Videos folder (only when the user names it: ~/Desktop/demo)

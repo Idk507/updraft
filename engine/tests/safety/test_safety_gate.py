@@ -496,3 +496,13 @@ def test_inv9_stored_password_screens_are_refused(line: str) -> None:
 )
 def test_inv9_ordinary_commands_near_the_password_rule_are_not_refused(line: str) -> None:
     assert _tool("shell", command=line) != "deny"
+
+
+@pytest.mark.parametrize("path", ["", ".", "./"])
+def test_inv7_list_folder_of_the_work_folder_does_not_taint(path: str) -> None:
+    assert not rules.taints("list_folder", {"path": path, "match": ".txt"})
+
+
+@pytest.mark.parametrize("path", ["~/Downloads", "~/Desktop", "sub", "..", "./.."])
+def test_inv7_list_folder_of_anywhere_else_still_taints(path: str) -> None:
+    assert rules.taints("list_folder", {"path": path})

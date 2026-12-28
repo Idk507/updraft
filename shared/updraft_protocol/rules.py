@@ -411,7 +411,9 @@ _LISTING = re.compile(
 def taints(kind: str, args: dict[str, object]) -> bool:
     """True if the result of this command is text from outside that the planner will read (INV-7). A plain
     listing of the work folder and the few docker commands that print only names and progress do not count."""
-    if kind in {"browse", "system_info", "list_folder"}:
+    if kind == "list_folder":  # the work folder's names, like a plain `dir` of it
+        return str(args.get("path") or "") not in {"", ".", "./", ".\\"}
+    if kind in {"browse", "system_info"}:
         return True
     if kind == "shell":
         line = str(args.get("command", "")).strip()
