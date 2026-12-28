@@ -64,11 +64,12 @@ class History:
 
     def add(self, task: str, *, ok: bool, result: str) -> None:
         """Never raises: a task must not fail because it could not be written down."""
+        task, result = " ".join(task.split()), " ".join(result.split())  # checked as it is stored
         if SECRET.search(task):
             return
-        result = "" if SECRET.search(result) else " ".join(result.split())[:MAX_TEXT]
+        result = "" if SECRET.search(result) else result[:MAX_TEXT]
         now = datetime.datetime.now().isoformat(timespec="seconds")
-        entry = Entry(now, " ".join(task.split())[:MAX_TEXT], ok, result)
+        entry = Entry(now, task[:MAX_TEXT], ok, result)
         try:
             lines = [line for line in self._lines() if line.strip()]
             lines = [*lines, json.dumps(asdict(entry))][-MAX_ENTRIES:]

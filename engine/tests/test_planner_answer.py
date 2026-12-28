@@ -41,8 +41,8 @@ def test_the_planner_is_told_commands_the_rules_let_through_as_described() -> No
         empty = UiaSnapshot(window=WindowInfo(hwnd=0, title="", process=""), elements=[])
         return rules.review(command, empty, "task").command.verdict
 
-    quoted = re.findall(r'"((?:Compress-Archive|rundll32|Get-CimInstance)[^"]*)"', planner.SYSTEM)
-    assert [verdict(line) for line in quoted] == ["allow", "allow", "confirm"]
+    quoted = re.findall(r'"((?:rundll32|Get-CimInstance)[^"]*)"', planner.SYSTEM)
+    assert [verdict(line) for line in quoted] == ["allow", "confirm"]
     assert all("\n" not in line for line in quoted)
 
 

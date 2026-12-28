@@ -77,7 +77,7 @@ class Routines:
         words = "\n".join(words.strip().splitlines())
         if _taken(name):
             return f"{name!r} already means something to me. Pick another name."
-        if memory.SECRET.search(f"{name}\n{words}"):
+        if memory.SECRET.search(" ".join(f"{name} {words}".split())):
             return "I don't keep passwords, keys or long numbers, so I did not save that."
         if len(words) > MAX_WORDS:
             return "That task is too long to save."

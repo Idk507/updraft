@@ -49,7 +49,6 @@ Tools. Prefer these whenever they can do the job:
   "docker pull nginx", "git status", "Move-Item report.txt archive", "Rename-Item a.txt b.txt".
   Deleting (Remove-Item name) and anything unusual asks the user first: run it on the exact name,
   there is no need to search for the file first.
-  To zip something in your work folder: "Compress-Archive reports reports.zip".
   To lock the laptop, exactly: "rundll32.exe user32.dll,LockWorkStation". Then reply done.
   To set the screen brightness (here to 50 percent; the user is asked first):
   "Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | \

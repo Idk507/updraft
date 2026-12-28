@@ -188,30 +188,20 @@ def test_inv7_pasting_stays_off_the_list() -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        "Compress-Archive reports reports.zip", "Compress-Archive -Path reports -DestinationPath out/r.zip",
-        "Compress-Archive -LiteralPath 'my notes.txt' -DestinationPath \"my notes.zip\"",
-        "rundll32.exe user32.dll,LockWorkStation",
-    ],
-)  # fmt: skip
-def test_zipping_and_locking_run_without_a_card(line: str) -> None:
-    assert verdict("shell", command=line) == "allow"
-    assert verdict("shell", tainted=True, command=line) == "confirm"
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Compress-Archive a b.zip -Force", "Compress-Archive a b.zip -Update",
-        "Compress-Archive -Force a b.zip",
-        "Compress-Archive a ..\\b.zip", "Compress-Archive C:\\x b.zip", "Compress-Archive ~/Documents b.zip",
-        "Compress-Archive a ~/Desktop/b.zip", "Compress-Archive '~/Documents' b.zip",
-        "Compress-Archive .ssh b.zip", "Compress-Archive a/.git b.zip", "Compress-Archive * b.zip",
-        "Compress-Archive a b.ps1", "Compress-Archive a, c b.zip", "Compress-Archive a b.zip; calc",
-        "Compress-Archive \\\\server\\x b.zip", "Compress-Archive $x b.zip", "Compress-Archive a",
+        "Compress-Archive reports reports.zip",  # onto a folder of that name it deletes the folder
+        "Compress-Archive -Path src -DestinationPath dir.zip",
         "rundll32.exe user32.dll,LockWorkStation x", "rundll32.exe  user32.dll,LockWorkStation",
         "rundll32.exe user32.dll,SwapMouseButton", "rundll32.exe evil.dll,LockWorkStation",
         "rundll32.exe user32xdll,LockWorkStation", "RUNDLL32.exe user32.dll,LockWorkStation",
     ],
 )  # fmt: skip
-def test_inv5_other_forms_of_them_still_ask(line: str) -> None:
+def test_inv5_zipping_and_other_forms_of_locking_ask(line: str) -> None:
     assert verdict("shell", command=line) == "confirm"
+
+
+def test_locking_runs_without_a_card() -> None:
+    assert verdict("shell", command="rundll32.exe user32.dll,LockWorkStation") == "allow"
+
+
+def test_inv5_a_comma_in_an_explorer_path_asks() -> None:
+    assert verdict("open_app", app="explorer", path="~/Downloads/setup.exe,x/foo") == "confirm"

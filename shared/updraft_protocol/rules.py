@@ -182,10 +182,6 @@ _ARG = (
     r"|~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
     r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
 )  # a plain path: no options, no spaces, no drive letters
-_INSIDE = (  # the same, only inside the work folder
-    r"(?:'[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*'|\"[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*\""
-    r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
-)
 # Everyday commands that run without a card. One command, literal spaces, no pipes, quotes or variables.
 # Anything that removes or overwrites is not in here, so it asks.
 DOCKER_QUIET = re.compile(
@@ -202,8 +198,6 @@ KNOWN_SAFE_COMMAND = re.compile(
     rf"|(?:Move-Item|Rename-Item)(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_ARG}"
     rf"(?:[ ]+-(?:Destination|NewName))?[ ]+{_ARG}"
     rf"|(?:mkdir|md)[ ]+{_ARG}"
-    # Without -Force or -Update it fails when the archive is already there, so nothing is replaced.
-    rf"|Compress-Archive(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_INSIDE}(?:[ ]+-DestinationPath)?[ ]+{_INSIDE}"
     r"|(?-i:rundll32\.exe user32\.dll,LockWorkStation)"  # locks the screen; only written exactly so
     r"|Get-(?:Process|Service|ChildItem|Content|Item|Location|Date|Volume|PSDrive|ComputerInfo|Disk"
     r"|NetAdapter|NetIPAddress|Command|Help|Host|Uptime)"
@@ -650,7 +644,7 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 and not reaches
                 and (
                     not re.match(
-                        r"(?:New|Move|Rename)-Item|Compress-Archive|mkdir|md\b|git[ ]+clone",
+                        r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone",
                         safe,
                         re.IGNORECASE,
                     )
@@ -703,7 +697,8 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(
                     command, "confirm", "R2", "a web address you did not give, opened with your logins"
                 )
-            own = app == "explorer" and user_folder_path(path)  # looking at one of the user's own folders
+            # The user's own folder, to look at. Not with a comma: Explorer reads it as another argument.
+            own = app == "explorer" and "," not in path and user_folder_path(path)
             if path and not (plain_relative(path) or own):
                 return _result(command, "confirm", "R2", "this opens something outside the work folder")
             # Handing a FILE to another program can run it. Only a folder, in an app that shows folders, is
