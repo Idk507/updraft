@@ -586,6 +586,10 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             old = element.value
             return f"Replace {old!r} with {shown!r} in {name}"
         return f"Type {shown!r} into {name}"
+    if command.kind == "drag":
+        to = _element(snapshot, str(command.args.get("to", "")))
+        onto = "an unknown control" if to is None else f"{to.type} {to.name!r}"
+        return f"Drag {name} onto {onto}"
     verb = {
         "click": "Click",
         "double_click": "Double-click",
@@ -755,6 +759,9 @@ def _in_memory_place(command: Command, snapshot: UiaSnapshot) -> bool:
     seen = [snapshot.window.title, text]
     if element is not None:
         seen.append(element.name)
+    if command.kind == "drag":
+        to = _element(snapshot, str(command.args.get("to", "")))
+        seen.append("" if to is None else to.name)
     if command.kind == "type":
         seen.append(f"{(element and element.value) or ''}{text}")  # a name typed in pieces
     else:  # a "Save" beside a box that already names the file
@@ -815,6 +822,13 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
     if not element.enabled:
         return _result(command, "deny", "R2", f"{element.name!r} is disabled")
 
+    if kind == "drag":  # always asks: what a drop does depends on the app, not on what either end is called
+        to = _element(snapshot, str(command.args.get("to", "")))
+        if to is None or not to.enabled or to.eid == element.eid:
+            return _result(command, "deny", "R2", "there is no other enabled control to drop it on")
+        if TERMINAL_LIKE.search(element.name) or TERMINAL_LIKE.search(to.name):
+            return _result(command, "deny", "R2", "dragging in or into a terminal can paste a command")
+        return _result(command, "confirm", "R2", "a drop can move, copy, attach or delete things")
     if kind == "scroll":
         return _result(command, "allow", "R0", "scrolling")
     if kind == "hover":

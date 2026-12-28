@@ -682,6 +682,10 @@ class Controller(QObject):
                     if front is not None and allowlist.is_control_panel(front):
                         raise Precondition("that window now shows Control Panel, which is off limits")
                     element = uia.recheck(command, target.pid, front, allowlist.window_pid)
+                    drop = None
+                    if command.kind == "drag":  # the other end has to be as it was too
+                        end = command.model_copy(update={"target": str(command.args.get("to", ""))})
+                        drop = uia.recheck(end, target.pid, front, allowlist.window_pid)
                     record()
                     hands = Executor(
                         gate,
@@ -690,7 +694,7 @@ class Controller(QObject):
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
                     )
-                    hands.run(command, element, approved=approved)
+                    hands.run(command, element, approved=approved, drop=drop)
             except Unfinished as exc:  # it started and was cut off: not the same as having failed
                 status, detail = "precondition_failed", f"{journal.UNFINISHED}{exc}"
             except ScreenChanged as exc:

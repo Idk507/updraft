@@ -14,6 +14,7 @@ import pytest
 import updraft_protocol as p
 from PySide6.QtWidgets import QApplication
 from updraft_host import __main__ as main
+from updraft_host import journal
 from updraft_host.__main__ import NO_APP, Controller
 from updraft_host.audit import AuditLog
 from updraft_host.input.executor import Precondition
@@ -358,3 +359,18 @@ def test_inv7_typing_after_a_pause_keeps_what_was_read_and_voice_starts_afresh(
     assert (host.tainted, host.paged, host.acted) == (adds, adds, adds)
     assert (host.receipts is before) is adds
     assert host.task == ("fill in the form\nuse Ann instead" if adds else "use Ann instead")
+
+
+def test_a_drag_is_named_by_both_ends_and_is_not_blindly_repeated() -> None:
+    screen = p.UiaSnapshot(
+        window=p.WindowInfo(hwnd=1, title="", process="app.exe"),
+        elements=[
+            p.Element(eid=eid, type="ListItem", name=name, bounds=(0, 0, 9, 9))
+            for eid, name in (("e1", "a.txt"), ("e2", "Archive"), ("e3", "Old"))
+        ],
+    )
+    first = p.Command(cid="c", kind="drag", target="e1", args={"to": "e2"})
+    other = first.model_copy(update={"args": {"to": "e3"}})
+    assert describe(first, screen) == "drag ListItem `a.txt` onto ListItem `Archive`"
+    assert not journal.safe_to_repeat(first)
+    assert journal.fingerprint(first, screen) != journal.fingerprint(other, screen)

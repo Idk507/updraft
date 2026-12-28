@@ -80,6 +80,13 @@ def mouse(flags: int, x: int, y: int, desktop: tuple[int, int, int, int], data: 
     return event
 
 
+def release(flags: int) -> INPUT:
+    """A button-up where the pointer is now, without moving it."""
+    event = INPUT(type=INPUT_MOUSE)
+    event.mi = MOUSEINPUT(0, 0, 0, flags, 0, AGENT_TAG)
+    return event
+
+
 def key(vk: int, *, up: bool = False, extended: bool = False) -> INPUT:
     event = INPUT(type=INPUT_KEYBOARD)
     flags = (KEY_UP if up else 0) | (KEY_EXTENDED if extended else 0)

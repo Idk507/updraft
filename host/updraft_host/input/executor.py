@@ -8,6 +8,7 @@ the window that would receive the event must belong to the one allowlisted proce
 from __future__ import annotations
 
 import contextlib
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -72,11 +73,18 @@ class Executor:
     )
     sent_input: bool = field(default=False, init=False)  # True from the first attempt to send anything (S4)
 
-    def run(self, command: Command, element: Element | None, *, approved: bool = False) -> None:
+    def run(
+        self,
+        command: Command,
+        element: Element | None,
+        *,
+        approved: bool = False,
+        drop: Element | None = None,
+    ) -> None:
         """Perform ``command``. Raises ``DispatchRefused`` or ``Precondition`` otherwise; ``Unfinished`` if
         a precondition failed after input had already gone out."""
         try:
-            self._perform(command, element, approved=approved)
+            self._perform(command, element, approved=approved, drop=drop)
         except Unfinished:
             raise
         except Precondition as exc:
@@ -84,7 +92,9 @@ class Executor:
                 raise
             raise Unfinished(str(exc)) from exc
 
-    def _perform(self, command: Command, element: Element | None, *, approved: bool) -> None:
+    def _perform(
+        self, command: Command, element: Element | None, *, approved: bool, drop: Element | None
+    ) -> None:
         if command.verdict not in ("allow", "confirm"):
             raise DispatchRefused("denied", "the safety gate did not allow this command")
         if command.verdict == "confirm" and not approved:
@@ -117,6 +127,10 @@ class Executor:
         elif kind == "hover":
             self._pointer(point, lambda _d: [])
             self.sleep(0.4)  # a tooltip or a menu that opens on hover needs a moment
+        elif kind == "drag":
+            if drop is None:
+                raise Precondition("the control to drop it on is no longer there")
+            self._drag(point, _centre(drop))
         elif kind == "scroll":
             amount = int(args.get("amount", -3))
             self._pointer(point, lambda d: [si.mouse(si.WHEEL, *point, d, amount * si.WHEEL_DELTA)])
@@ -206,6 +220,55 @@ class Executor:
             return [si.mouse(0, *point, desktop), *(one * times)]
 
         self._pointer(point, events)
+
+    def _drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        """Hold the left button from ``start`` to ``end``. Both ends get the checks a click gets; on the way
+        each step checks the pause event. However it ends, the button does not stay down."""
+        self.gate.check("pointer", end)  # not even picked up if it could not be put down
+        self._owns(self.gate.window_at(*end))
+        held = released = False
+
+        def press(desktop: Any) -> list[si.INPUT]:
+            nonlocal held
+            held = True  # before the send: one that fails may have pressed the button
+            return [si.mouse(0, *start, desktop), si.mouse(si.LEFTDOWN, *start, desktop)]
+
+        try:
+            self._pointer(start, press)
+            desktop = self.desktop()
+            path = glide_path(start, end) or [end]
+            for step in path:  # moved in steps: a jump is not seen as a drag by every app
+                self._hold(max(self.glide_ms, 300) / 1000 / len(path))
+                self._emit([si.mouse(0, *step, desktop)])
+            self._hold(0.2)  # the target reacts to what is over it
+            where = self.gate.cursor_pos()
+            if abs(where[0] - end[0]) > 2 or abs(where[1] - end[1]) > 2:
+                raise DispatchRefused("cursor_moved", "the pointer is not where it was put")
+            self.gate.check_cursor()
+            self._owns(self.gate.window_at(*where))
+            self._emit([si.mouse(si.LEFTUP, *end, desktop)])
+            released = True
+        finally:
+            if held and not released:
+                self._abandon_drag()
+
+    def _hold(self, seconds: float) -> None:
+        """Wait with the button down, in slices, so a pause is seen well within 100 ms (INV-1)."""
+        steps = max(1, math.ceil(seconds / 0.02))
+        for _ in range(steps):
+            self.sleep(seconds / steps)
+            self.gate.check_glide()
+
+    def _abandon_drag(self) -> None:
+        """Release, whatever happened: a held button is released on a pause (INV-1). If the drag was cut off
+        for another reason, Esc first cancels it. After a pause no key is sent (INV-2), so the item is dropped
+        where the pointer is."""
+        with contextlib.suppress(Exception):
+            self.gate.check_glide()  # raises when paused or stopped
+            if self.gate.foreground_pid() == self.target_pid:
+                self._send_keys(combo_events("escape"))
+        with contextlib.suppress(OSError):
+            self.send([si.release(si.LEFTUP)])
 
     def _type(self, text: str, *, clear: bool, element: Element) -> None:
         self._check_password()

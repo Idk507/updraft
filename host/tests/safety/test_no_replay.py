@@ -53,7 +53,9 @@ def during(monkeypatch: pytest.MonkeyPatch, host: seen.Host, then: Any) -> None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def run(self, command: p.Command, element: p.Element | None, *, approved: bool = False) -> None:
+        def run(
+            self, command: p.Command, element: p.Element | None, *, approved: bool = False, **_: Any
+        ) -> None:
             monkeypatch.setattr(main, "Executor", normal)  # only this once
             then()
 

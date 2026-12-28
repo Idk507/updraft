@@ -69,6 +69,7 @@ Windows:
 Clicking and typing, only on controls listed in <screen>:
 - {"kind":"click","target":"e3"}   {"kind":"double_click","target":"e3"}
 - {"kind":"right_click","target":"e3"}
+- {"kind":"drag","target":"e3","to":"e7"}  drag one control and drop it on another. The user is asked first
 - {"kind":"hover","target":"e3"}  point at a control without clicking, for menus and hints that open that way
 - {"kind":"type","target":"e3","text":"Bob","clear":false}  it clicks the field itself first.
   Set "clear" to true only when text already in the field has to be replaced
@@ -255,6 +256,8 @@ def _step(data: dict[str, Any], cid: str) -> Step:
         args = {"text": str(data.get("text") or ""), "clear": bool(data.get("clear"))}
     elif kind == "press":
         args = {"keys": str(data.get("keys") or "").lower()}
+    elif kind == "drag":
+        args = {"to": str(data.get("to") or "")}
     elif kind == "scroll":
         try:
             args = {"amount": max(-10, min(10, int(data.get("amount") or -3)))}

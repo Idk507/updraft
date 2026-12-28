@@ -14,7 +14,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from updraft_protocol import Command, UiaSnapshot, rules
+from updraft_protocol import Command, Element, UiaSnapshot, rules
 
 from updraft_host.tools import redact
 
@@ -130,10 +130,18 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
     element = next((e for e in snapshot.elements if e.eid == command.target), None)
     if element is None:
         return f"{verb} an unknown control"
+    if command.kind == "drag":
+        to = next((e for e in snapshot.elements if e.eid == command.args.get("to")), None)
+        onto = _label(to) if to is not None else "an unknown control"
+        return _words("drag", _label(element), "onto", onto)
+    return _words(verb, _label(element))
+
+
+def _label(element: Element) -> str:
     # Some text boxes are named after what is in them.
     label = "" if element.value and element.name == element.value else _name(element.name)
     kind = element.type if element.type.isalpha() else "control"
-    return _words(verb, kind, label)
+    return _words(kind, label)
 
 
 def _close_fence(text: str) -> str:

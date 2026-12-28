@@ -85,6 +85,7 @@ CommandKind = Literal[
     "click", "double_click", "type", "press", "scroll", "done",
     "shell", "write_file", "make_folder", "open_app", "browse", "system_info",
     "right_click", "hover", "switch_window", "wait", "compose_email", "list_folder",
+    "drag",
 ]  # fmt: skip
 
 
@@ -95,6 +96,7 @@ class Command(BaseModel):
     target: str | None = (
         None  # an Element.eid, or for switch_window an OpenWindow.wid, of the latest snapshot
     )
+    # For drag, ``target`` is what is dragged and args["to"] the eid it is dropped on.
     observation: str = ""  # id of the uia.snapshot it was planned from; set by the engine, never the model
     reversibility: Literal["R0", "R1", "R2"] = "R2"
     origin_tags: list[str] = Field(default_factory=list)

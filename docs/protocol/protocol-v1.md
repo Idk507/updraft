@@ -125,3 +125,15 @@ Additive within v1.
     Chrome. It never sends.
 - `open_app` with `app: chrome` takes an http(s) address as `path` and opens it in the user's own Chrome.
 - `press` accepts `escape`, `ctrl+tab`, `ctrl+shift+tab`, and in a browser `ctrl+t`, `ctrl+l`, `ctrl+f`.
+
+## Additions for drag and drop (2026-12-28)
+
+Additive within v1.
+
+- `actions.commands[].kind` `drag {to}`: `target` is the element dragged, `args.to` the element it is dropped on, both
+  from the snapshot named by `observation`. The host re-checks both ends at dispatch. Verdict is always `confirm`, or
+  `deny` (an end missing or disabled, both the same, or a terminal or Updraft's own folder at either end).
+- The host never leaves the button down: a drag that is cut off is released, also while paused. One cut off for a
+  reason other than a pause is first cancelled with Esc (only if the target app is in front). After a pause no key
+  is sent, so the item drops where the pointer is.
+

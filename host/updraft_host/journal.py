@@ -86,6 +86,8 @@ def fingerprint(command: Command, snapshot: UiaSnapshot) -> str:
         parts += [snapshot.window.process.lower(), *_control(element)]
         if command.kind == "press":
             parts.append(_keys(command))
+        elif command.kind == "drag":
+            parts += _control(next((e for e in snapshot.elements if e.eid == args.get("to")), None))
         elif command.kind == "type":
             parts += [len(str(args.get("text", ""))), bool(args.get("clear"))]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]

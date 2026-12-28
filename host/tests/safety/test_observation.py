@@ -114,6 +114,7 @@ class Host:
         self.sent: list[Any] = []
         self.ran: list[tuple[str, str, bool]] = []
         self.cards: list[str] = []
+        self.dropped: list[str] = []
         uia = LiveUia(desktop)
         self.shell = SimpleNamespace(
             bar=SimpleNamespace(set_answer=lambda _: None, set_message=lambda _: None),
@@ -171,10 +172,19 @@ def host(tmp_path: Path, later: list[Any], monkeypatch: pytest.MonkeyPatch) -> H
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def run(self, command: p.Command, element: p.Element | None, *, approved: bool = False) -> None:
+        def run(
+            self,
+            command: p.Command,
+            element: p.Element | None,
+            *,
+            approved: bool = False,
+            drop: p.Element | None = None,
+        ) -> None:
             if command.verdict == "confirm" and not approved:
                 raise DispatchRefused("not_approved", "this command needs the user's approval first")
             made.ran.append((command.kind, element.name if element else "", approved))
+            if drop is not None:
+                made.dropped.append(drop.name)
 
     monkeypatch.setattr(main, "Executor", Hands)
     monkeypatch.setattr(main, "idle_ms", lambda: 10_000)
@@ -520,3 +530,26 @@ def test_inv8_a_folder_window_gone_to_control_panel_is_not_looked_at_or_acted_in
     host.settle()
     assert host.ran == [] and "Control Panel" in (host.results()[-1].error or "")
     assert all(not m.elements for m in host.sent[looked:] if isinstance(m, p.UiaSnapshot))
+
+
+def drag(host: Host) -> None:
+    to = next(e.eid for e in host.snapshot.elements if e.name == "Delete")
+    host.on_command(host.command("drag", "Save", to=to))
+
+
+def test_inv5_a_drag_asks_and_then_runs_with_both_ends(host: Host) -> None:
+    drag(host)
+    assert host.cards == ["c1"] and not host.ran
+    host.on_confirmed("c1")
+    host.settle()
+    assert host.ran == [("drag", "Save", True)] and host.dropped == ["Delete"]
+
+
+@pytest.mark.parametrize("end", ["save", "delete"])
+def test_a_drag_is_refused_if_either_end_moved_while_the_card_was_up(host: Host, end: str) -> None:
+    drag(host)
+    getattr(host.desktop, end).BoundingRectangle = box((400, 400, 480, 430))
+    host.on_confirmed("c1")
+    host.settle()
+    assert not host.ran
+    assert any(r.status == "precondition_failed" and "moved" in (r.error or "") for r in host.results())
