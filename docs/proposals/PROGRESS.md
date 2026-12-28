@@ -22,6 +22,11 @@ One line per thing that changed state. Newest first. The plan itself is in [next
 
 ## Log
 
+- 2026-12-28: built task history (`history`, `find in history X`), typed routines (`save that as monday`,
+  `run monday`), a Memory tab in Settings, drag and drop (always a Confirm card) and optional spoken replies.
+  Listing the work folder with `list_folder` no longer marks a task. None of it tried live yet. After a pause in
+  the middle of a drag no key is sent, so the item drops where the pointer is.
+
 - 2026-12-25: a second cross-check of eight more requests: longer paragraphs are read, typing after a cancelled card
   adds to the task, volume keys, `list_folder` by size, "my calendar", "use Edge". Not tried live. Still open: page
   text is not kept once another app (Word) is in front.
