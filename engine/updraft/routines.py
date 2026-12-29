@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from updraft_protocol.questions import HISTORY, MEMORY, TODAY, UNDO
+from updraft_protocol.questions import FORGET_ALL, HISTORY, MEMORY, TODAY, UNDO
 from updraft_protocol.questions import ROUTINES as _LIST
 
 from updraft import instant, memory
@@ -36,7 +36,7 @@ def _key(name: str) -> str:
 def _taken(name: str) -> bool:
     """The name already does something when typed by itself."""
     key = _key(name)
-    fixed = {"continue", "resume"} | _LIST | HISTORY | TODAY | MEMORY | UNDO | memory.ALL
+    fixed = {"continue", "resume"} | _LIST | HISTORY | TODAY | MEMORY | UNDO | FORGET_ALL
     return key in fixed or bool(_VERBS.match(key) or instant.match(key) or instant.answer(key))
 
 

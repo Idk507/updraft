@@ -187,7 +187,8 @@ class Session:
             case p.TextInput(text=text, source=source, follow_up=follow_up):
                 self._cancel()
                 follow_up = follow_up and source == "typed" and self.task is not None
-                if is_question(text):  # the task stays as it was, paused or not
+                # A question, or a change to what is remembered: the task stays as it was, paused or not.
+                if is_question(text) or (self._memory is not None and self._memory.edits(text)):
                     await self._send(p.State(state="Planning", task=text))
                     reply = self._own(text, spoken=source == "voice", follow_up=follow_up)
                     await self._end(reply or "Please type that, and I will answer.", own=True)

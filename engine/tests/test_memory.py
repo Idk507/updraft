@@ -256,3 +256,27 @@ def test_pinning_something_is_not_a_secret(fact: str) -> None:
 )
 def test_inv9_a_pin_is_still_not_kept(fact: str) -> None:
     assert SECRET.search(fact)
+
+
+@pytest.mark.parametrize("words", ["remember my lunch is at 1", "forget my sister", "forget everything"])
+async def test_changing_memory_leaves_a_paused_task_to_be_continued(memory: Memory, words: str) -> None:
+    async def send(body: p.messages.Body) -> None:
+        pass
+
+    await tell(memory, "remember my sister is Asha")
+    session = Session(Model(), send, memory=memory)
+    await session.handle(p.TextInput(text="fill in the lunch form"))
+    await session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    await session.handle(p.TextInput(text=words))
+    await session.handle(p.TextInput(text="continue"))
+    assert session.task == "fill in the lunch form"
+
+
+@pytest.mark.parametrize("words", ["remember to email Bob", "forget this wifi network"])
+async def test_words_that_are_a_task_still_become_the_task(memory: Memory, words: str) -> None:
+    async def send(body: p.messages.Body) -> None:
+        pass
+
+    session = Session(Model(), send, memory=memory)
+    await session.handle(p.TextInput(text=words))
+    assert session.task == words

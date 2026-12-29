@@ -31,7 +31,7 @@ import updraft_protocol as p
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 from updraft_protocol import rules
-from updraft_protocol.questions import is_question, is_undo
+from updraft_protocol.questions import is_memory_edit, is_question, is_undo
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
@@ -353,8 +353,9 @@ class Controller(QObject):
         self.run_id += 1
         word = text.strip().strip(".!").lower()
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
-        # A question about Updraft, the time or the date changes nothing about the task (the engine agrees).
-        self.asking = is_question(text)
+        # A question about Updraft, the time or the date, or a change to what is remembered, is not a task and
+        # changes nothing about the paused one (the engine agrees).
+        self.asking = is_question(text) or is_memory_edit(text, lambda: self.memory_facts())
         follow_up = self.follow_up and source == "typed" and bool(self.task) and not resume
         follow_up = follow_up and not self.asking
         self.follow_up, self.paused_at = False, -REDIRECT_S
@@ -381,6 +382,15 @@ class Controller(QObject):
         run = self.run_id
         self.starting = True
         QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text, source, follow_up=follow_up))
+
+    def memory_facts(self) -> list[str]:
+        """The engine's memory file, read only to tell "forget my birthday" from a task."""
+        path = self.audit.path.parent.parent / "updraft-memory.md"
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        return [line[2:].strip() for line in lines if line.startswith("- ")]
 
     def begin(self, run: int, text: str, source: str, *, follow_up: bool = False) -> None:
         if run != self.run_id:

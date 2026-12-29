@@ -11,7 +11,12 @@ import os
 import re
 from pathlib import Path
 
+from updraft_protocol.questions import FORGET as _FORGET
+from updraft_protocol.questions import FORGET_ALL as ALL
 from updraft_protocol.questions import MEMORY as ASKS
+from updraft_protocol.questions import REMEMBER as _REMEMBER
+from updraft_protocol.questions import is_memory_edit
+from updraft_protocol.questions import words as _words
 
 MAX_FACTS = 100
 MAX_FACT = 200  # characters
@@ -42,22 +47,6 @@ def secret(text: str) -> bool:
     """``text`` looks like a password, a key or a long number: it is not kept (INV-9)."""
     numbers = _DATE.sub("(date)", _TIME.sub("(time)", text))
     return SECRET.search(text) is not None or _LONG_NUMBER.search(numbers) is not None
-
-
-_COMMON = frozenset(
-    "a an and are am as at be for from in is it its me my of on or our the to with i you your this that "
-    "open show find please can what where when do does new use go up".split()
-)
-_REMEMBER = re.compile(
-    r"(?:please\s+)?remember(?=[\s:])\s*(?:that\s+|this\s*:\s*|:\s*)?(.+)", re.IGNORECASE | re.DOTALL
-)
-_FORGET = re.compile(r"(?:please\s+)?forget\s+(?:that\s+|about\s+)?(.+)", re.IGNORECASE)
-ALL = {"forget everything", "forget all", "clear memory", "clear your memory"}
-
-
-def _words(text: str) -> set[str]:
-    found = re.findall(r"[^\W_]+", text.lower())
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in found if w not in _COMMON}
 
 
 def _meant(said: str, found: list[str]) -> str | None:
@@ -96,6 +85,10 @@ class Memory:
         lines = [*notes, *(f"- {fact}" for fact in facts)]
         new.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         os.replace(new, self.path)
+
+    def edits(self, text: str) -> bool:
+        """``text`` is about what is remembered, so it is not a task."""
+        return is_memory_edit(text, self.facts)
 
     def relevant(self, task: str) -> list[str]:
         """The facts sharing a word with the task, best first. Nothing else is sent to the model."""
