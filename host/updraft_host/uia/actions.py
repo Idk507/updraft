@@ -80,7 +80,7 @@ class _Uia:
     def window(self, point: tuple[int, int]) -> int | None:
         """The top-level window at ``point``. Ask before anything can disable it: a disabled one is no
         longer found by point."""
-        return winapi._root_window_at(*point)
+        return winapi.root_window_at(*point)
 
     def window_enabled(self, window: int | None) -> bool:
         return bool(window and winapi._lib().IsWindowEnabled(window))

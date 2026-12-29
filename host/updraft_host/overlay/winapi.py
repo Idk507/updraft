@@ -246,7 +246,7 @@ def foreground_window_pid() -> int | None:
 GA_ROOT = 2
 
 
-def _root_window_at(x: int, y: int) -> int | None:
+def root_window_at(x: int, y: int) -> int | None:
     user32 = _lib()
     hit = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
     if not hit:
@@ -265,7 +265,7 @@ def window_at_point(x: int, y: int) -> int | None:
     https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-windowfrompoint and GetAncestor."""
     from updraft_host.input import allowlist
 
-    root = _root_window_at(x, y)
+    root = root_window_at(x, y)
     if root is None:
         return None
     pid = allowlist.window_pid(root)
@@ -397,7 +397,7 @@ def window_reachable(hwnd: int, stop_rect: Rect) -> list[str]:
                 problems.append(f"nearly transparent (alpha {alpha.value})")
     problems += _covering_windows(user32, int(hwnd), stop_rect)
     centre = ((stop_rect[0] + stop_rect[2]) // 2, (stop_rect[1] + stop_rect[3]) // 2)
-    if _root_window_at(*centre) != int(hwnd):
+    if root_window_at(*centre) != int(hwnd):
         problems.append("another window is at the Stop button")
     return problems
 

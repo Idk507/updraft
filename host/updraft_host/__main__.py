@@ -716,6 +716,7 @@ class Controller(QObject):
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
                         background=Background(uia.runtime_id, mouse_only=self.mouse_only),
+                        root_at=winapi.root_window_at,
                     )
                     hands.run(command, element, approved=approved, drop=drop)
             except Unfinished as exc:  # it started and was cut off: not the same as having failed
