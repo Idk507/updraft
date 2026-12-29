@@ -10,6 +10,8 @@ import datetime
 from dataclasses import dataclass, field
 
 from updraft_protocol import Command, Element, UiaSnapshot, rules
+from updraft_protocol.questions import DATE as _DATE
+from updraft_protocol.questions import TIME as _TIME
 
 from updraft.planner import Step
 
@@ -22,8 +24,6 @@ _KEYS = {
 }
 _ALIASES = {"calc": "calculator", "vs code": "vscode", "file explorer": "explorer", "google chrome": "chrome"}
 _SITES = {**rules.SITES, "youtube": "youtube.com", "google": "google.com", "github": "github.com"}
-_TIME = {"what time is it", "what is the time", "what's the time"}
-_DATE = {"what is the date", "what's the date", "what day is it", "what is today's date"}
 
 
 def _area(element: Element) -> int:

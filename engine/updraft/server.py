@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import updraft_protocol as p
+from updraft_protocol.questions import is_question
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
@@ -186,6 +187,11 @@ class Session:
             case p.TextInput(text=text, source=source, follow_up=follow_up):
                 self._cancel()
                 follow_up = follow_up and source == "typed" and self.task is not None
+                if is_question(text):  # the task stays as it was, paused or not
+                    await self._send(p.State(state="Planning", task=text))
+                    reply = self._own(text, spoken=source == "voice", follow_up=follow_up)
+                    await self._end(reply or "Please type that, and I will answer.", own=True)
+                    return
                 routine = self._routines.expand(text) if self._routines and source == "typed" else None
                 if routine:  # a new task in the user's own earlier words
                     text, follow_up = routine, False

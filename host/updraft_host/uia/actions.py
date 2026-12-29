@@ -20,6 +20,7 @@ from typing import Any
 from updraft_protocol import Element
 
 from updraft_host.input.executor import Precondition, Unfinished
+from updraft_host.overlay import winapi
 
 WAIT_S = 1.0  # a pattern call still running after this is left to finish (a dialog it opened, say)
 
@@ -75,6 +76,14 @@ class _Uia:
                 return None  # another control lies on top, a close button on a tab say
             element = walker.GetParentElement(element)
         return None
+
+    def window(self, point: tuple[int, int]) -> int | None:
+        """The top-level window at ``point``. Ask before anything can disable it: a disabled one is no
+        longer found by point."""
+        return winapi._root_window_at(*point)
+
+    def window_enabled(self, window: int | None) -> bool:
+        return bool(window and winapi._lib().IsWindowEnabled(window))
 
     def pattern(self, element: Any, pattern_id: int) -> Any:
         found = element.GetCurrentPattern(pattern_id)
@@ -230,10 +239,11 @@ class Background:
                     name = {INVOKE: "Invoke", TOGGLE: "Toggle", SELECTION_ITEM: "Select"}[pattern_id]
                     act = getattr(pattern, name)
                 if element.type != "MenuItem":
+                    window = uia.window(point)
                     if not attempt.may_focus(check):
                         return False
                     _focus(control)  # as a click would: a text box left behind commits what is in it
-                    _still_there(uia, point, wanted)
+                    _still_there(uia, point, wanted, window)
                 if not attempt.arm():
                     return False
                 act()
@@ -269,10 +279,11 @@ class Background:
             value = uia.pattern(control, VALUE)
             if value is None or value.CurrentIsReadOnly:
                 return False
+            window = uia.window(point)
             if not attempt.may_focus(check):
                 return False
             control.SetFocus()  # the box keeps the focus, as after a click: Enter goes to it
-            _still_there(uia, point, wanted)
+            _still_there(uia, point, wanted, window)
             if not control.CurrentHasKeyboardFocus:
                 return False
             old = value.CurrentValue or ""
@@ -288,8 +299,11 @@ class Background:
         return self._run(wanted, work, before, False)
 
 
-def _still_there(uia: Any, point: tuple[int, int], runtime_id: tuple[int, ...]) -> None:
-    """Moving the focus runs the app's code, which may have put a dialog over the control (INV-5)."""
+def _still_there(uia: Any, point: tuple[int, int], runtime_id: tuple[int, ...], window: int | None) -> None:
+    """Moving the focus runs the app's code, which may have put a dialog over the control, or opened a modal
+    one elsewhere, which disables the control's window (INV-5)."""
+    if not uia.window_enabled(window):
+        raise Precondition("the window is now waiting on a dialog, so nothing was done")
     control = uia.at(point, runtime_id)
     if control is None or control.CurrentIsPassword or not control.CurrentIsEnabled:
         raise Precondition("something came up over the control, so nothing was done")

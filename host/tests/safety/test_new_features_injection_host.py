@@ -42,6 +42,7 @@ def speaker(host: base.Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     made = FakeSpeaker()
     host.readout = Readout(made)
     host.mouse_only = set()
+    host.asking = False
     return made
 
 

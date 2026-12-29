@@ -31,16 +31,27 @@ _MARKDOWN = (
 )
 
 
+def _hide(text: str, values: Iterable[str]) -> str:
+    for value in values:
+        found = re.escape(value)
+        # A short plain word is matched whole, or "cat" would eat "category".
+        if len(value) < 8 and value.isascii() and value.isalpha():
+            found = rf"(?<![A-Za-z]){found}(?![A-Za-z])"
+        text = re.sub(found, "hidden text", text, flags=re.IGNORECASE)
+    return text
+
+
 def speakable(text: str, private: Iterable[str] = ()) -> str:
     """``text`` as it may be spoken, or "" if it must not be."""
     if redact(text) != text or _ABOUT_A_SECRET.search(text):
         return ""
-    for value in sorted(private, key=len, reverse=True):
-        text = re.sub(re.escape(value), "hidden text", text, flags=re.IGNORECASE)
+    values = sorted(private, key=len, reverse=True)
+    text = _hide(text, values)
     for pattern, replacement in _MARKDOWN:
         text = pattern.sub(replacement, text)
     text = " ".join(text.split())
     text = "".join(c for c in text if not unicodedata.category(c).startswith("C"))
+    text = _hide(text, values)  # stripped markup or hidden characters can uncover a value
     # markup or hidden characters can split a key or a word so that only now it looks like one
     if redact(text) != text or _ABOUT_A_SECRET.search(text):
         return ""

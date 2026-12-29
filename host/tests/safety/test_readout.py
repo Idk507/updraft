@@ -42,6 +42,7 @@ def speaking_host(tmp_path: Path) -> tuple[Host, FakeSpeaker]:
     host, speaker = Host(tmp_path), FakeSpeaker()
     host.readout = Readout(speaker)
     host.mouse_only = set()
+    host.asking = False
     return host, speaker
 
 
@@ -199,3 +200,29 @@ def test_inv9_an_answer_about_a_password_is_not_said(text: str) -> None:
 @pytest.mark.parametrize("text", ["I opened the spinning wheel.", "Your passport is in Documents."])
 def test_ordinary_words_that_look_close_are_still_said(text: str) -> None:
     assert speakable(text) == text
+
+
+def test_inv9_a_short_private_word_is_hidden_without_eating_longer_words() -> None:
+    assert speakable("The category for the cat.", ["cat"]) == "The category for the hidden text."
+    for said in ("It says _hunter2_ now.", "It says __hunter2__ now.", "It says hunter2abc now."):
+        assert "hunter2" not in speakable(said, ["hunter2"])
+
+
+@pytest.mark.parametrize("ending", ["done", "stopped", "paused"])
+def test_inv7_a_question_while_paused_keeps_the_paused_task(tmp_path: Path, ending: str) -> None:
+    host, _ = speaking_host(tmp_path)
+    host.running, host.settings, host.args = False, None, SimpleNamespace(mode="drive")  # type: ignore[attr-defined]
+    host.voice = SimpleNamespace(cancel=lambda: None)  # type: ignore[attr-defined]
+    host.shell.is_blocked, host.ensure_bar, host.target = False, lambda: True, None  # type: ignore[attr-defined]
+    host.shell.release_bar_focus = lambda: None  # type: ignore[attr-defined]
+    host.task, host.tainted, host.paged, host.follow_up = "type my note", True, True, True
+    host.readout.keep_private({"text": "swordfish"})
+    receipts = host.receipts
+    Controller.on_task(host, "what time is it")  # type: ignore[arg-type]
+    if ending == "done":
+        host.last_say, host.last_own = "It is noon.", True
+        host.complete()
+    else:
+        host.interrupt("mouse" if ending == "paused" else "stop_button", "x")
+    assert host.task == "type my note" and host.tainted and host.paged and host.receipts is receipts
+    assert host.readout.private == ["swordfish"]

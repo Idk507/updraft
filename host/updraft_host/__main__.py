@@ -31,6 +31,7 @@ import updraft_protocol as p
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 from updraft_protocol import rules
+from updraft_protocol.questions import is_question
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
@@ -150,6 +151,7 @@ class Controller(QObject):
         self.pending: dict[str, p.Command] = {}
         self.last_say = ""
         self.last_own = False  # the engine wrote last_say itself, not the model
+        self.asking = False  # what is running is a question, not a task
         self.receipts = Receipts()  # what really happened to each command of this task
         self.readout = Readout(SapiSpeaker())
         self.mouse_only: set[tuple[int, ...]] = (
@@ -344,11 +346,14 @@ class Controller(QObject):
         self.run_id += 1
         word = text.strip().strip(".!").lower()
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
+        # A question about Updraft, the time or the date changes nothing about the task (the engine agrees).
+        self.asking = is_question(text)
         follow_up = self.follow_up and source == "typed" and bool(self.task) and not resume
+        follow_up = follow_up and not self.asking
         self.follow_up, self.paused_at = False, -REDIRECT_S
         if follow_up:  # adds to the task: what it has read and done still counts (INV-7)
             self.task = f"{self.task}\n{text}"
-        elif not resume:
+        elif not resume and not self.asking:
             self.task, self.tainted, self.spoken = text, False, source == "voice"
             self.paged = self.acted = self.saw_page = False
             self.receipts = Receipts()
@@ -851,6 +856,14 @@ class Controller(QObject):
         self.pending, self.card = {}, None
         self.guard.disarm()
         self.shell.end_session()
+        if self.asking:  # only the answer: the paused task's receipts are not this question's
+            self.shell.cursor.set_state(CursorState.DONE)
+            self.shell.bar.set_answer(self.last_say)
+            self.message("Done.")
+            self.audit.write("task.done", "agent", failed=False)
+            self.readout.say(self.last_say)
+            self.finish_exit(failed=False)
+            return
         self.receipts.close()
         troubled = self.receipts.troubled
         ended = "Finished, but not every step succeeded." if troubled else "Done."

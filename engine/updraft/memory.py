@@ -11,12 +11,15 @@ import os
 import re
 from pathlib import Path
 
+from updraft_protocol.questions import MEMORY as ASKS
+
 MAX_FACTS = 100
 MAX_FACT = 200  # characters
 MAX_GIVEN = 5  # facts handed to the planner for one task
 
 SECRET = re.compile(
-    r"passw|passcode|\bpin\b|\botp\b|\bcvv\b|api.?key|secret|token|private key|\bssn\b|aadhaar"
+    r"passw|passcode|\bpin\b|\botp\b|\bcvv\b|api.?key|secret(?!ar(?:y|ies|iat))|token|private key"
+    r"|\bssn\b|aadhaar"
     r"|passphrase|\bpwd\b|credential|\blogin is\b|recovery (?:phrase|code)|AIza|github_pat_|xox[bp]-|\beyJ"
     r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA|(?:\d[ -]?){9,}",
     re.IGNORECASE,
@@ -29,7 +32,6 @@ _REMEMBER = re.compile(
     r"(?:please\s+)?remember(?=[\s:])\s*(?:that\s+|this\s*:\s*|:\s*)?(.+)", re.IGNORECASE | re.DOTALL
 )
 _FORGET = re.compile(r"(?:please\s+)?forget\s+(?:that\s+|about\s+)?(.+)", re.IGNORECASE)
-ASKS = {"what do you remember", "what do you remember about me", "show memory", "show my memory"}
 ALL = {"forget everything", "forget all", "clear memory", "clear your memory"}
 
 

@@ -142,7 +142,8 @@ async def test_a_stopped_task_is_logged_and_a_paused_one_only_once_it_is_left(de
     await desk.tell("press the other")
     await desk.session.handle(p.UserInterrupt(kind="mouse", state="paused"))
     assert len(desk.log.entries()) == 1  # it may still be continued
-    assert "press the other" in await desk.tell("history")
+    assert "press the other" not in await desk.tell("history")  # asking does not end the paused task
+    assert len(desk.log.entries()) == 1
     await desk.session.handle(p.UserInterrupt(kind="stop_button", state="stopped"))
     assert len(desk.log.entries()) == 2
 
@@ -325,3 +326,30 @@ def test_notes_in_the_routines_file_are_kept(tmp_path: Path) -> None:
     store.save("monday", "open my mail")
     store.command("forget routine old", "")
     assert store.path.read_text(encoding="utf-8") == "# my notes\nloose line\n- monday: open my mail\n"
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+async def test_a_question_while_paused_leaves_the_task_as_it_was(desk: Desk, follow_up: bool) -> None:
+    desk.reply = CLICK
+    await desk.tell("press one")
+    await desk.session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    await desk.tell("history", follow_up=follow_up)
+    assert desk.session.task == "press one" and not desk.log.entries()
+    desk.reply = OK
+    await desk.tell("continue")
+    assert "history" not in desk.prompts[0]
+    assert [e.task for e in desk.log.entries()] == ["press one"]
+
+
+@pytest.mark.parametrize("asked", [("what time is it!?", "typed"), ("list routines", "voice")])
+async def test_inv4_words_the_host_takes_as_a_question_never_become_the_task(
+    desk: Desk, asked: tuple[str, str]
+) -> None:
+    await desk.tell("open the report")
+    assert await desk.tell(*asked)
+    assert desk.session.task == "open the report" and not desk.prompts
+
+
+async def test_inv4_a_question_with_no_task_yet_does_not_become_the_task(desk: Desk) -> None:
+    assert await desk.tell("what time is it!?")
+    assert desk.session.task is None and not desk.prompts

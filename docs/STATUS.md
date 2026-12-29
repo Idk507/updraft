@@ -61,3 +61,14 @@ Tested by unit tests and review only. **None of this has been tried live in the 
 - Default NIM models per lane (planner, decide, ground, speech): pick after `/nim-check`
 - Hosted NIM vs self-hosted NIM (WSL2 + GPU) for daily development, measured from India
 - Licence (the repository is public on GitHub and has none)
+
+## Fault fixes after pull request #2
+
+- A question about history, routines, memory, the time or the date no longer changes the task, so a paused
+  task survives it. Host and engine share one test for this (`updraft_protocol/questions.py`).
+- "secretary" is no longer taken for a secret.
+- Spoken replies hide short words as whole words only, and hide values uncovered by stripping markup.
+- Background mode stops if focusing a control disables its window (a dialog opened).
+- Still open: a drag re-checks only the owning process before release; a pause during a drag drops the item
+  where the pointer is (cancelling would need input after the pause, INV-2); running a saved routine can ask
+  about an address that typing the same words would not.
