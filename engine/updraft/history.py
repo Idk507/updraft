@@ -17,7 +17,7 @@ from updraft_protocol.questions import FIND as _FIND
 from updraft_protocol.questions import HISTORY as ASKS
 from updraft_protocol.questions import TODAY
 
-from updraft.memory import SECRET
+from updraft.memory import secret
 
 MAX_ENTRIES = 500
 MAX_SHOWN = 20
@@ -64,9 +64,9 @@ class History:
     def add(self, task: str, *, ok: bool, result: str) -> None:
         """Never raises: a task must not fail because it could not be written down."""
         task, result = " ".join(task.split()), " ".join(result.split())  # checked as it is stored
-        if SECRET.search(task):
+        if secret(task):
             return
-        result = "" if SECRET.search(result) else result[:MAX_TEXT]
+        result = "" if secret(result) else result[:MAX_TEXT]
         now = datetime.datetime.now().isoformat(timespec="seconds")
         entry = Entry(now, task[:MAX_TEXT], ok, result)
         try:

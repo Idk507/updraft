@@ -21,9 +21,24 @@ SECRET = re.compile(
     r"passw|passcode|\bpin\b|\botp\b|\bcvv\b|api.?key|secret(?!ar(?:y|ies|iat))|token|private key"
     r"|\bssn\b|aadhaar"
     r"|passphrase|\bpwd\b|credential|\blogin is\b|recovery (?:phrase|code)|AIza|github_pat_|xox[bp]-|\beyJ"
-    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA|(?:\d[ -]?){9,}",
+    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA",
     re.IGNORECASE,
 )
+_LONG_NUMBER = re.compile(r"(?:\d[ -]?){9,}")  # a card, account, phone or identity number
+# A time, and a date written year first, are not such a number. Only whole ones standing on their own are
+# set aside: digits that carry on into them are still counted.
+_TIME = re.compile(r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])")
+_DATE = re.compile(
+    r"(?<![\d-])(?<!\d )(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])(?! \d)"
+)
+
+
+def secret(text: str) -> bool:
+    """``text`` looks like a password, a key or a long number: it is not kept (INV-9)."""
+    numbers = _DATE.sub("(date)", _TIME.sub("(time)", text))
+    return SECRET.search(text) is not None or _LONG_NUMBER.search(numbers) is not None
+
+
 _COMMON = frozenset(
     "a an and are am as at be for from in is it its me my of on or our the to with i you your this that "
     "open show find please can what where when do does new use go up".split()
@@ -134,7 +149,7 @@ class Memory:
         return "Forgotten:\n" + "\n".join(f"- {fact}" for fact in found)
 
     def _add(self, fact: str) -> str:
-        if SECRET.search(fact):
+        if secret(fact):
             return "I don't keep passwords, keys or long numbers."
         if len(fact) > MAX_FACT:
             return f"That is too long to remember. Keep it under {MAX_FACT} characters."

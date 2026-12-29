@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import updraft_protocol as p
 from updraft import planner
-from updraft.memory import SECRET, Memory
+from updraft.memory import SECRET, Memory, secret
 from updraft.server import Session
 
 
@@ -208,3 +208,26 @@ async def test_several_matches_delete_nothing_until_one_is_named(memory: Memory)
     assert len(memory.facts()) == 2
     await tell(memory, "forget Ravi's birthday is 9 June")
     assert memory.facts() == ["Asha's birthday is 3 May"]
+
+
+@pytest.mark.parametrize(
+    "fact", ["the review is on 2027-01-15 10:00", "standup is at 09:30:00 from 2027-01-04"]
+)
+def test_a_date_and_a_time_are_not_a_long_number(fact: str) -> None:
+    assert not secret(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "card 4111111111111111 exp 2027-01-15",
+        "4000 2027-01-15 1234",
+        "account 123456789",
+        "2027-01-15 123456789",
+        "12:3456 7890 1234",
+    ],
+)
+def test_inv9_card_numbers_are_still_not_kept(fact: str) -> None:
+    assert secret(fact)
