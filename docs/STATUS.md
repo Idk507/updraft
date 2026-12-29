@@ -69,6 +69,10 @@ Tested by unit tests and review only. **None of this has been tried live in the 
 - "secretary" is no longer taken for a secret.
 - Spoken replies hide short words as whole words only, and hide values uncovered by stripping markup.
 - Background mode stops if focusing a control disables its window (a dialog opened).
-- Still open: a drag re-checks only the owning process before release; a pause during a drag drops the item
-  where the pointer is (cancelling would need input after the pause, INV-2); running a saved routine can ask
-  about an address that typing the same words would not.
+- A drop is made only on the window that was at the destination before the pick-up; if not, the drag is
+  cancelled and the pointer goes back first.
+- Known limits, kept on purpose: an app that shows its own window or tooltip under the pointer during a drag
+  has the drop refused; a window of the same app already covering the destination is not noticed; a pause
+  during a drag drops the item where the pointer is (cancelling would need input after the pause, INV-2);
+  running a saved routine can ask about an address that typing the same words would not (the host trusts
+  only what was typed).

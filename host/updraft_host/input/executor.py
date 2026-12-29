@@ -101,6 +101,7 @@ class Executor:
         None  # (from, to, ms), for the cursor
     )
     background: BackgroundActions | None = None
+    root_at: Callable[[int, int], int | None] | None = None  # the top-level window at a point, for a drop
     sent_input: bool = field(default=False, init=False)  # True from the first attempt to send anything (S4)
 
     def run(
@@ -299,9 +300,13 @@ class Executor:
 
     def _drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
         """Hold the left button from ``start`` to ``end``. Both ends get the checks a click gets; on the way
-        each step checks the pause event. However it ends, the button does not stay down."""
+        each step checks the pause event. It is put down only on the window that was at ``end`` before the
+        pick-up. However it ends, the button does not stay down."""
         self.gate.check("pointer", end)  # not even picked up if it could not be put down
         self._owns(self.gate.window_at(*end))
+        window = self.root_at(*end) if self.root_at else None
+        if window is None:
+            raise DispatchRefused("no_target_window", "I cannot tell which window it would be dropped on")
         held = released = False
 
         def press(desktop: Any) -> list[si.INPUT]:
@@ -322,11 +327,15 @@ class Executor:
                 raise DispatchRefused("cursor_moved", "the pointer is not where it was put")
             self.gate.check_cursor()
             self._owns(self.gate.window_at(*where))
+            if self.root_at is None or self.root_at(*where) != window:
+                raise DispatchRefused(
+                    "drop_window_changed", "another window is now where it would be dropped"
+                )
             self._emit([si.mouse(si.LEFTUP, *end, desktop)])
             released = True
         finally:
             if held and not released:
-                self._abandon_drag()
+                self._abandon_drag(start)
 
     def _hold(self, seconds: float) -> None:
         """Wait with the button down, in slices, so a pause is seen well within 100 ms (INV-1)."""
@@ -335,14 +344,17 @@ class Executor:
             self.sleep(seconds / steps)
             self.gate.check_glide()
 
-    def _abandon_drag(self) -> None:
+    def _abandon_drag(self, start: tuple[int, int]) -> None:
         """Release, whatever happened: a held button is released on a pause (INV-1). If the drag was cut off
-        for another reason, Esc first cancels it. After a pause no key is sent (INV-2), so the item is dropped
-        where the pointer is."""
+        for another reason, Esc first cancels it and the pointer goes back to ``start``, for apps that ignore
+        Esc. After a pause no key is sent (INV-2), so the item is dropped where the pointer is."""
         with contextlib.suppress(Exception):
             self.gate.check_glide()  # raises when paused or stopped
             if self.gate.foreground_pid() == self.target_pid:
                 self._send_keys(combo_events("escape"))
+        with contextlib.suppress(Exception):
+            self.gate.check_glide()
+            self._emit([si.mouse(0, *start, self.desktop())])
         with contextlib.suppress(OSError):
             self.send([si.release(si.LEFTUP)])
 

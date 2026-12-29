@@ -49,6 +49,7 @@ class World:
             TARGET,
             focus_is_password=lambda: self.password,
             send=self.send,
+            root_at=lambda x, y: 7,
             desktop=lambda: (0, 0, 1920, 1080),
             sleep=lambda s: None,
         )
@@ -534,3 +535,33 @@ def test_inv1_a_pause_during_a_drag_releases_the_button_within_100ms(end: Elemen
         hands.run(cmd("drag", "confirm", to="e2"), EDIT, approved=True, drop=end)
     if w.paused:
         assert released and released[0] - pause_at <= 0.1
+
+
+@pytest.mark.parametrize("after", [2, None])
+def test_inv5_a_drop_goes_only_to_the_window_that_was_there_before_the_pick_up(after: int | None) -> None:
+    w = World()
+    w.follow = True
+    hands = w.executor()
+    now = [7]
+    hands.root_at = lambda x, y: now[0]
+    if after:  # the same app puts another of its windows over the destination while the button is down
+        w.after_send = lambda n: now.__setitem__(0, 8) if n == after else None
+    command = cmd("drag", "confirm", to="e2")
+    if after:
+        with pytest.raises(DispatchRefused, match="another window"):
+            hands.run(command, EDIT, approved=True, drop=BIN)
+        assert escapes(w) == 1 and flagged(w, si.LEFTUP) == [len(w.sent) - 1]  # cancelled, then released
+        assert w.cursor != DRAG_END  # taken back first, so an app that ignores Esc drops nothing there
+    else:
+        hands.run(command, EDIT, approved=True, drop=BIN)
+        assert escapes(w) == 0 and flagged(w, si.LEFTUP) == [len(w.sent) - 1]
+
+
+@pytest.mark.parametrize("lookup", [None, lambda x, y: None])
+def test_inv5_nothing_is_picked_up_if_the_drop_window_cannot_be_told(lookup: Any) -> None:
+    w = World()
+    hands = w.executor()
+    hands.root_at = lookup
+    with pytest.raises(DispatchRefused, match="cannot tell"):
+        hands.run(cmd("drag", "confirm", to="e2"), EDIT, approved=True, drop=BIN)
+    assert w.sent == []

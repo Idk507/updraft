@@ -170,7 +170,7 @@ def test_inv4_the_input_gate_sees_the_app_inside_the_frame(
     from updraft_host.overlay import winapi
 
     monkeypatch.setattr(winapi, "_lib", lambda: SimpleNamespace(GetForegroundWindow=lambda: desk.front))
-    monkeypatch.setattr(winapi, "_root_window_at", lambda x, y: {1: 10, 2: 20, 4: 40}.get(x))
+    monkeypatch.setattr(winapi, "root_window_at", lambda x, y: {1: 10, 2: 20, 4: 40}.get(x))
     assert winapi.foreground_window_pid() == 600
     desk.front = 40
     assert winapi.foreground_window_pid() is None  # the gate refuses keys: "no foreground window"
