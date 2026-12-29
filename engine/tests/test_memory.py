@@ -190,3 +190,21 @@ def test_web_addresses_are_not_mistaken_for_the_folder(words: str) -> None:
 def test_a_secretary_is_not_a_secret() -> None:
     assert not SECRET.search("my secretary is Anita")
     assert SECRET.search("the client_secret is abc") and SECRET.search("my secrets are here")
+
+
+async def test_forgetting_my_birthday_keeps_my_sisters(memory: Memory) -> None:
+    await tell(memory, "remember my sister's birthday is 3 May")
+    await tell(memory, "remember my birthday is 9 June")
+    _, said = await tell(memory, "forget my birthday")
+    assert said == ["Forgotten:\n- my birthday is 9 June"]
+    assert memory.facts() == ["my sister's birthday is 3 May"]
+
+
+async def test_several_matches_delete_nothing_until_one_is_named(memory: Memory) -> None:
+    await tell(memory, "remember Asha's birthday is 3 May")
+    await tell(memory, "remember Ravi's birthday is 9 June")
+    _, said = await tell(memory, "forget birthday")
+    assert "forgot nothing" in said[0] and "Asha" in said[0] and "Ravi" in said[0]
+    assert len(memory.facts()) == 2
+    await tell(memory, "forget Ravi's birthday is 9 June")
+    assert memory.facts() == ["Asha's birthday is 3 May"]

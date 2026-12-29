@@ -40,6 +40,19 @@ def _words(text: str) -> set[str]:
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in found if w not in _COMMON}
 
 
+def _meant(said: str, found: list[str]) -> str | None:
+    """Of several facts that share the words, the one clearly meant: typed out whole, or the only one
+    about the user's own ("my birthday", not "my sister's birthday"). Otherwise None: delete nothing."""
+    phrase = " ".join(said.split()).rstrip(".!").lower()
+    whole = [fact for fact in found if fact.rstrip(".!").lower() == phrase]
+    if len(whole) == 1:
+        return whole[0]
+    if not phrase.startswith("my "):
+        return None
+    own = [fact for fact in found if re.search(rf"(?<!\w){re.escape(phrase)}(?![\w'])", fact.lower())]
+    return own[0] if len(own) == 1 else None
+
+
 class Memory:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -103,13 +116,22 @@ class Memory:
         if remember:
             return self._add(" ".join(remember.group(1).split()))
         assert forget is not None
-        wanted = _words(forget.group(1))
         facts = self.facts()
-        kept = [fact for fact in facts if not (wanted and wanted <= _words(fact))]
-        if len(kept) == len(facts):
+        wanted = _words(forget.group(1))
+        found = [fact for fact in facts if wanted and wanted <= _words(fact)]
+        if not found:
             return None  # "forget this wifi network" is a task
-        self._save(kept)
-        return "Forgotten:\n" + "\n".join(f"- {fact}" for fact in facts if fact not in kept)
+        if len(found) > 1:
+            meant = _meant(forget.group(1), found)
+            if meant is None:
+                listed = "\n".join(f"- {fact}" for fact in found)
+                return (
+                    f"More than one thing matches, so I forgot nothing:\n{listed}\n"
+                    "Say which one, for example: forget " + found[0]
+                )
+            found = [meant]
+        self._save([fact for fact in facts if fact not in found])
+        return "Forgotten:\n" + "\n".join(f"- {fact}" for fact in found)
 
     def _add(self, fact: str) -> str:
         if SECRET.search(fact):
