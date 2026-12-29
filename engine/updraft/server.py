@@ -44,6 +44,8 @@ ONCE = re.compile(
 )  # pressed once is enough
 MAX_PAGE = 6000  # characters of a page kept for later steps
 ALREADY_TYPED = "That text is already typed, so I stopped rather than type it twice."
+# Keys whose every press does something, though nothing in the window changes.
+EACH_COUNTS = frozenset({"volumeup", "volumedown", "volumemute", "medianext", "mediaprev", "mediaplaypause"})
 PRESSED_ONCE = "I pressed it once; nothing changed after that, so I did not press it again."
 MAX_AUDIO_B64 = 2_000_000  # about 45 seconds of 16 kHz mono; the host stops recording at 30
 
@@ -490,7 +492,11 @@ class Session:
                     )
                     continue
             # Zero again whenever the screen changed (see handle), so this counts only steps without effect.
-            self._same = self._same + 1 if this == self._last else 1
+            # Waiting and the volume or media keys are meant to be repeated; MAX_STEPS still ends the task.
+            counted = command.kind != "wait" and not (
+                command.kind == "press" and command.args.get("keys") in EACH_COUNTS
+            )
+            self._same = self._same + 1 if counted and this == self._last else 1
             self._last = this
             if self._same > MAX_SAME:
                 await self._finish(

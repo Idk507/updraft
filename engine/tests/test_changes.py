@@ -202,3 +202,23 @@ def test_the_planner_is_told_the_date() -> None:
     from datetime import date
 
     assert date.today().isoformat() in planner.render("x", [], filled())[1]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"kind": "press", "keys": "volumeup"},
+        {"kind": "press", "keys": "medianext"},
+        {"kind": "wait", "seconds": 5},
+    ],
+    ids=["volume", "media", "wait"],
+)
+async def test_volume_media_and_wait_steps_may_repeat_up_to_the_step_limit(step: dict[str, Any]) -> None:
+    session, sent = start(step)
+    await session.handle(p.TextInput(text="go on"))
+    runs = 0
+    while commands := await drive(session, sent, look(process="", hwnd=0)):
+        runs += 1
+        await session.handle(p.ActionResult(ref=commands[0].cid, status="ok"))
+    assert runs == server.MAX_STEPS and sent[-1].state == "Done" and sent[-1].failed
