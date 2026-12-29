@@ -10,7 +10,10 @@ import os
 import re
 from pathlib import Path
 
-from updraft import history, instant, memory
+from updraft_protocol.questions import HISTORY, MEMORY, TODAY
+from updraft_protocol.questions import ROUTINES as _LIST
+
+from updraft import instant, memory
 
 MAX_ROUTINES = 50
 MAX_WORDS = 2000  # characters
@@ -23,7 +26,6 @@ _SAVE = re.compile(
     re.IGNORECASE,
 )
 _FORGET = re.compile(r"(?:please\s+)?forget (?:the )?routine (.+)", re.IGNORECASE)
-_LIST = {"list routines", "list my routines", "show routines", "show my routines"}
 _VERBS = re.compile(r"(?:run|save|forget|remember|list|find|search)\b", re.IGNORECASE)
 
 
@@ -34,7 +36,7 @@ def _key(name: str) -> str:
 def _taken(name: str) -> bool:
     """The name already does something when typed by itself."""
     key = _key(name)
-    fixed = {"continue", "resume"} | _LIST | history.ASKS | history.TODAY | memory.ASKS | memory.ALL
+    fixed = {"continue", "resume"} | _LIST | HISTORY | TODAY | MEMORY | memory.ALL
     return key in fixed or bool(_VERBS.match(key) or instant.match(key) or instant.answer(key))
 
 

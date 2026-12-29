@@ -9,20 +9,19 @@ from __future__ import annotations
 import datetime
 import json
 import os
-import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from updraft_protocol.questions import FIND as _FIND
+from updraft_protocol.questions import HISTORY as ASKS
+from updraft_protocol.questions import TODAY
 
 from updraft.memory import SECRET
 
 MAX_ENTRIES = 500
 MAX_SHOWN = 20
 MAX_TEXT = 300  # characters kept of the user's words and of the result
-
-ASKS = {"history", "show history", "show my history"}
-TODAY = {"what did you do today", "what have you done today"}
-_FIND = re.compile(r"(?:find|search) in (?:my )?history:?\s+(?:for\s+)?(.+)", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)

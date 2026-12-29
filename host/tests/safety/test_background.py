@@ -58,6 +58,7 @@ class Control:
         self.value = ""
         self.fail = self.ignores = self.covered = False
         self.hang: threading.Event | None = None
+        self.disabled = False  # the top-level window, as when a modal dialog is open
         self.CurrentIsPassword = False
         self.CurrentIsEnabled = True
         self.CurrentHasKeyboardFocus = False
@@ -69,6 +70,12 @@ class Control:
     # the fake client
     def at(self, point: tuple[int, int], runtime_id: tuple[int, ...]) -> Any:
         return None if self.covered else self
+
+    def window(self, point: tuple[int, int]) -> int:
+        return 7
+
+    def window_enabled(self, window: int) -> bool:
+        return window == 7 and not self.disabled
 
     def pattern(self, element: Any, pattern_id: int) -> Any:
         return Pattern(self) if pattern_id in self.patterns else None
@@ -246,6 +253,21 @@ def test_inv5_a_dialog_that_focusing_opens_gets_neither_pattern_nor_click(kind: 
     with pytest.raises(Precondition):
         hands(w, c, wait_s=0.1).run(command, BUTTON if kind == "click" else EDIT)
     release.set()
+    assert c.calls == [] and w.sent == []
+
+
+@pytest.mark.safety
+@pytest.mark.parametrize("kind", ["click", "type"])
+def test_inv5_a_dialog_that_disables_the_window_without_covering_the_control_stops_it(kind: str) -> None:
+    w, c = World(), Control(actions.INVOKE, actions.VALUE)
+
+    def focus() -> None:
+        c.disabled = c.CurrentHasKeyboardFocus = True
+
+    c.SetFocus = focus  # type: ignore[method-assign]
+    command = cmd("click") if kind == "click" else cmd("type", text="hi")
+    with pytest.raises(Precondition):
+        hands(w, c).run(command, BUTTON if kind == "click" else EDIT)
     assert c.calls == [] and w.sent == []
 
 

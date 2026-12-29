@@ -414,7 +414,7 @@ def test_inv5_a_new_task_is_not_told_but_is_still_asked(
 ) -> None:
     during(monkeypatch, host, lambda: stop(host))
     host.on_command(host.command("click", "Save"))
-    assert typed(host, monkeypatch, "what time is it").unsure == []
+    assert typed(host, monkeypatch, "open the report").unsure == []
     assert typed(host, monkeypatch, "continue").unsure == []
     reasons = cards(host)
     host.on_command(host.command("click", "Save"))

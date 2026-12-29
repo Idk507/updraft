@@ -49,6 +49,7 @@ class Host:
         self.acted, self.paged, self.apps = False, False, ()
         self.saw_page = False
         self.paused_at, self.follow_up = -9.0, False
+        self.asking = False
         self.run_id, self.task, self.last_say = 1, "make a note", ""
         self.last_own = False
         self.receipts, self.pending, self.target = Receipts(), {}, None

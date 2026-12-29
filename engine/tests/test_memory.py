@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import updraft_protocol as p
 from updraft import planner
-from updraft.memory import Memory
+from updraft.memory import SECRET, Memory
 from updraft.server import Session
 
 
@@ -185,3 +185,8 @@ def test_inv7_the_file_name_cannot_be_built_in_pieces(kind: str, name: str, text
 @pytest.mark.parametrize("words", ["did you read it on bbc.co.uk?", "open https://www.amazon.co.uk?ref=1"])
 def test_web_addresses_are_not_mistaken_for_the_folder(words: str) -> None:
     assert not p.rules.STORED_SECRETS.search(words)
+
+
+def test_a_secretary_is_not_a_secret() -> None:
+    assert not SECRET.search("my secretary is Anita")
+    assert SECRET.search("the client_secret is abc") and SECRET.search("my secrets are here")
