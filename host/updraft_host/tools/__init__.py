@@ -35,7 +35,7 @@ from updraft_protocol.rules import (
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser, folders, system, undo
+from updraft_host.tools import browser, find, folders, system, undo
 from updraft_host.tools.job import Job
 
 KINDS = TOOLS
@@ -316,6 +316,14 @@ class ToolRunner:
                             args.get("sort") == "size",
                         )
                     )
+                case "find_files":
+                    return redact(
+                        self._find(
+                            str(args.get("name") or ""),
+                            str(args.get("kind") or ""),
+                            int(args.get("days") or 0),
+                        )
+                    )
                 case "wait":
                     until = time.monotonic() + float(args["seconds"])
                     while time.monotonic() < until:
@@ -335,6 +343,31 @@ class ToolRunner:
                     return _shorten(page)
         except (OSError, browser.BrowserError) as exc:
             raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _find(self, name: str, kind: str, days: int) -> str:
+        """Desktop, Documents, Downloads and Pictures: where they really are, and their personal OneDrive
+        copies. A folder that syncs to a company is left alone."""
+        home = (self.home or Path.home()).resolve()
+        names = ("Desktop", "Documents", "Downloads", "Pictures")
+        places = self.places()
+        real = [places[n] for n in names]
+        looked = [place for place in real if folders.is_private(place, home)]
+        looked += [home / n for n in names] + [home / "OneDrive" / n for n in names]
+        found, total, complete = find.search(looked, name, kind, days, self.check_running)
+        lines = [
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(f.modified))}  "
+            f"{'folder' if f.folder else _size(f.size)}  {folders.short(f.path, places)}"
+            for f in found
+        ]
+        if not lines:
+            lines = ["nothing by that name in Desktop, Documents, Downloads or Pictures"]
+        if total > len(found):
+            lines.append(f"... and {total - len(found)} older ones")
+        if not complete:
+            lines.append("(not everything was searched: it took too long)")
+        if any(part.lower().startswith("onedrive - ") for place in real for part in place.parts):
+            lines.append("(folders that sync to a company were not searched)")
+        return "\n".join(lines)
 
     def _list(self, path: str, match: str, by_size: bool = False) -> str:
         """Newest first, so what was just downloaded is never cut off, or largest first, folders counted with

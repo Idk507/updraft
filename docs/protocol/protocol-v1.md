@@ -137,3 +137,11 @@ Additive within v1.
   reason other than a pause is first cancelled with Esc (only if the target app is in front). After a pause no key
   is sent, so the item drops where the pointer is.
 
+
+## Additions for finding files (2026-12-30)
+
+Additive within v1. `actions.commands[].kind` gains `find_files {name, kind, days}`: files and folders in the user's
+Desktop, Documents, Downloads and Pictures whose name has every word of `name`; `kind` is empty or one of
+`document`, `pdf`, `spreadsheet`, `presentation`, `image`, `video`, `audio`, `archive`, `folder`; `days` is 0 (any
+age) or how far back. Names, sizes and dates only; links are not followed. Verdict `allow` (R0), or `confirm` once
+the task is tainted. Its `action.result.output` is outside text and marks the task (INV-7).

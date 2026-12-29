@@ -41,6 +41,7 @@ _REPEATABLE_KINDS = frozenset(
         "wait",
         "compose_email",
         "list_folder",
+        "find_files",
     }
 )
 _NAVIGATION_KEYS = frozenset(

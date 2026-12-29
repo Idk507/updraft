@@ -83,3 +83,5 @@ Unit tests only. **None of this has been tried live in the running app.**
 
 - "Undo" or "undo that" (exact) puts back the last file Updraft replaced, always after a Confirm card that names
   it. The host alone reads the undo index; the version there now is saved first, so undo again switches back.
+- "Find my resume", "open the invoice from last week": a `find_files` tool over Desktop, Documents, Downloads and
+  Pictures, names and dates only, 10 s limit, no card. Results count as outside text, so opening one asks.

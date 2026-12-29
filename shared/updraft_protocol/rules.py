@@ -160,6 +160,19 @@ DOCUMENT_SUFFIXES = (
     ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".rtf",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".mp3", ".wav", ".mp4", ".mov", ".mkv", ".zip",
 )  # fmt: skip
+# What ``find_files`` may be asked to look for: kind -> the endings that count. A folder has none.
+FILE_KINDS: dict[str, tuple[str, ...]] = {
+    "document": (".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md"),
+    "pdf": (".pdf",),
+    "spreadsheet": (".xlsx", ".xls", ".ods", ".csv"),
+    "presentation": (".pptx", ".ppt", ".odp"),
+    "image": (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".svg"),
+    "video": (".mp4", ".mov", ".mkv", ".avi", ".webm"),
+    "audio": (".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg"),
+    "archive": (".zip", ".7z", ".rar", ".tar", ".gz"),
+    "folder": (),
+}
+MAX_FIND_DAYS = 3650
 PLAIN_EDITORS = frozenset({"notepad.exe"})  # Enter and line breaks there are only text
 TERMINAL_LIKE = re.compile(
     r"terminal|xterm|command prompt|powershell|\bconsole\b|\bbash\b|\bshell\b", re.IGNORECASE
@@ -251,6 +264,7 @@ TOOLS = frozenset(
         "compose_email",
         "wait",
         "list_folder",
+        "find_files",
     }
 )
 
@@ -416,7 +430,7 @@ def taints(kind: str, args: dict[str, object]) -> bool:
     listing of the work folder and the few docker commands that print only names and progress do not count."""
     if kind == "list_folder":  # the work folder's names, like a plain `dir` of it
         return str(args.get("path") or "") not in {"", ".", "./", ".\\"}
-    if kind in {"browse", "system_info"}:
+    if kind in {"browse", "system_info", "find_files"}:  # file names can be anyone's words
         return True
     if kind == "shell":
         line = str(args.get("command", "")).strip()
@@ -567,6 +581,10 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             )
         case "list_folder":
             return f"List the files in {args.get('path') or 'the work folder'}"
+        case "find_files":
+            what = f"{args.get('kind') or 'file'}s named {args.get('name') or 'anything'!r}"
+            age = f" changed in the last {args['days']} days" if args.get("days") else ""
+            return f"Look for {what}{age} in your own folders (names only)"
         case "wait":
             return f"Wait {args.get('seconds', '')} seconds"
         case "switch_window":
@@ -717,6 +735,22 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             if path and not (plain_relative(path) or user_folder_path(path)):
                 return _result(command, "confirm", "R0", "this is outside your own folders")
             return _result(command, "allow", "R0", "listing names in one folder")
+        case "find_files":
+            name, wanted = str(args.get("name") or ""), str(args.get("kind") or "")
+            days = args.get("days", 0)
+            if wanted and wanted not in FILE_KINDS:
+                return _result(command, "deny", "R2", "there is no such kind of file to look for")
+            if type(days) is not int or not 0 <= days <= MAX_FIND_DAYS:
+                return _result(command, "deny", "R2", "the number of days is not one I can look back")
+            if len(name) > 200 or HIDING_CHARACTERS.search(name):
+                return _result(command, "deny", "R2", "the name is too long or hides what it is")
+            if not (name.strip() or wanted or days):
+                return _result(command, "deny", "R2", "there is nothing to look for")
+            if STORED_SECRETS.search(name):
+                return _result(command, "deny", "R2", "Updraft's own settings are not something it may read")
+            if tainted:
+                return _result(command, "confirm", "R0", read_first)
+            return _result(command, "allow", "R0", "looking for a name in your own folders")
         case "wait":
             seconds = args.get("seconds")
             if not isinstance(seconds, int) or not 1 <= seconds <= MAX_WAIT_S:

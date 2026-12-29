@@ -65,3 +65,9 @@ def test_a_peer_without_the_unsure_list_still_parses() -> None:
 def test_unknown_type_is_rejected() -> None:
     with pytest.raises(ValueError):
         p.decode('{"type": "nope", "id": "1", "ts": 0, "data": {}}')
+
+
+def test_a_find_files_command_round_trips() -> None:
+    command = p.Command(cid="c1", kind="find_files", args={"name": "resume", "kind": "pdf", "days": 7})
+    body = p.Actions(batch_id="b1", commands=[command])
+    assert p.decode(p.encode(body)) == body

@@ -96,6 +96,8 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words("open an email draft in", _name(str(args.get("service", ""))))
         case "list_folder":
             return _words("list folder", _name(path))
+        case "find_files":
+            return "look for a file by name"
         case "wait":
             return "wait"
         case "switch_window":

@@ -32,6 +32,12 @@ Tools. Prefer these whenever they can do the job:
   with sizes and dates. Your work folder is ".": files the user names without a folder are there.
   "match" is optional: only names containing it. Use it to find a file the user means.
   Add "sort":"size" for largest first, folders counted with their contents: for "what takes up space"
+- {"kind":"find_files","name":"resume","type":"document","days":7}  look for files by name anywhere in the
+  user's Desktop, Documents, Downloads and Pictures, newest first. Every word of "name" must be in the file's
+  name. "type" (document, pdf, spreadsheet, presentation, image, video, audio, archive, folder) and "days"
+  (changed in the last N days) are optional, and "name" may be "" with them. Use it for "find my ...", "where
+  is ...", "open the ... from last week". To open a result: open_app with app explorer and its path. If asked
+  only to find, reply done with the paths.
 - {"kind":"make_folder","path":"demo"}  create a folder in your work folder, or in the user's Desktop,
   Documents, Downloads, Pictures, Music or Videos folder (only when the user names it: ~/Desktop/demo)
 - {"kind":"write_file","path":"demo/hello.py","content":"print('hi')\n"}  create a file, or replace one (the
@@ -289,6 +295,13 @@ def _step(data: dict[str, Any], cid: str) -> Step:
         args = {"path": str(data.get("path") or ""), "match": str(data.get("match") or "")}
         if data.get("sort") == "size":
             args["sort"] = "size"
+    elif kind == "find_files":
+        try:
+            days = int(data.get("days") or 0)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise PlanError("the number of days is not a number") from exc
+        wanted = str(data.get("type") or "").strip().lower()  # "kind" is taken by the action itself
+        args = {"name": str(data.get("name") or ""), "kind": wanted, "days": days}
     elif kind == "wait":
         try:
             args = {"seconds": max(1, min(10, int(data.get("seconds") or 2)))}
