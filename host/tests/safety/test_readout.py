@@ -41,6 +41,7 @@ def turn_on() -> None:
 def speaking_host(tmp_path: Path) -> tuple[Host, FakeSpeaker]:
     host, speaker = Host(tmp_path), FakeSpeaker()
     host.readout = Readout(speaker)
+    host.mouse_only = set()
     return host, speaker
 
 
@@ -177,3 +178,24 @@ def test_no_voice_or_a_com_error_is_silent() -> None:
     for speaker in (SapiSpeaker(broken), SapiSpeaker(lambda: SimpleNamespace(Speak=speak))):
         speaker.say("hi")
         speaker.stop()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The password is Sunflower-42.",
+        "Your Wi-Fi passcode: blue horse",
+        "Passwords are in notes.txt: hunter2",
+        "The PIN is 4821",
+        "Your OTP is 553201",
+        "Here is the verification code 90311",
+        "Passphrase = correct horse",
+    ],
+)
+def test_inv9_an_answer_about_a_password_is_not_said(text: str) -> None:
+    assert speakable(text) == ""
+
+
+@pytest.mark.parametrize("text", ["I opened the spinning wheel.", "Your passport is in Documents."])
+def test_ordinary_words_that_look_close_are_still_said(text: str) -> None:
+    assert speakable(text) == text

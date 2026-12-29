@@ -522,6 +522,13 @@ class LiveUia:
             raise ScreenChanged("the text in that box changed since I looked")
         return element
 
+    def runtime_id(self, eid: str) -> tuple[int, ...] | None:
+        """UIA's id for a control of the last snapshot, to find it again from another thread."""
+        try:
+            return tuple(self._controls[eid][0].GetRuntimeId()) or None
+        except Exception:
+            return None
+
     def focus_is_password(self) -> bool:
         focused = self._auto.GetFocusedControl()
         if focused is None:

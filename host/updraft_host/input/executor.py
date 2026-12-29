@@ -3,6 +3,9 @@
 Every event goes through ``DispatchGate`` (pause event, shell state, focus, own windows) AND the target check:
 the window that would receive the event must belong to the one allowlisted process the session is bound to
 (ADR 0006). Both are re-checked per event, and again at the real cursor position before a button goes down.
+
+Background mode: a plain click, or filling a box, is done through the control's UIA pattern where there is one
+(``uia/actions.py``), after the same checks; the pointer is not moved. Everything else is SendInput.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from updraft_protocol import Command, Element
 
@@ -61,6 +64,29 @@ def combo_events(keys: str) -> list[si.INPUT]:
     ]
 
 
+class BackgroundActions(Protocol):
+    """``uia.actions.Background``. True: done. False: nothing was done, use SendInput."""
+
+    def click(
+        self,
+        element: Element,
+        point: tuple[int, int],
+        check: Callable[[], None],
+        before: Callable[[], bool],
+    ) -> bool: ...
+
+    def set_text(
+        self,
+        element: Element,
+        point: tuple[int, int],
+        text: str,
+        *,
+        clear: bool,
+        check: Callable[[], None],
+        before: Callable[[], bool],
+    ) -> bool: ...
+
+
 @dataclass
 class Executor:
     gate: DispatchGate
@@ -74,6 +100,7 @@ class Executor:
     announce: Callable[[tuple[int, int], tuple[int, int], int], None] | None = (
         None  # (from, to, ms), for the cursor
     )
+    background: BackgroundActions | None = None
     sent_input: bool = field(default=False, init=False)  # True from the first attempt to send anything (S4)
 
     def run(
@@ -122,7 +149,8 @@ class Executor:
             raise Precondition("the target control is no longer there")
         point = _centre(element)
         if kind == "click":
-            self._click(point, times=1)
+            if not self._background_click(element, point):
+                self._click(point, times=1)
         elif kind == "double_click":
             self._click(point, times=2)
         elif kind == "right_click":
@@ -140,11 +168,56 @@ class Executor:
         elif kind == "type":
             text = str(args.get("text", "")).replace("\r\n", "\n")
             _check_typable(text, element)  # before the click, so nothing is left half-typed
+            if self._background_type(element, point, text, clear=bool(args.get("clear"))):
+                return
             self._click(point, times=1)
             self.sleep(0.2)
             self._type(text, clear=bool(args.get("clear")), element=element)
         else:
             raise Precondition(f"nothing to execute for {kind!r}")
+
+    def _background_click(self, element: Element, point: tuple[int, int]) -> bool:
+        if self.background is None:
+            return False
+        check, before = self._background_checks(point)
+        check()
+        done = self.background.click(element, point, check, before)
+        if done:
+            self._show(point)
+        return done
+
+    def _background_type(self, element: Element, point: tuple[int, int], text: str, *, clear: bool) -> bool:
+        if self.background is None:
+            return False
+        check, before = self._background_checks(point)
+        check()
+        done = self.background.set_text(element, point, text, clear=clear, check=check, before=before)
+        if done:
+            self._show(point)
+        return done
+
+    def _background_checks(self, point: tuple[int, int]) -> tuple[Callable[[], None], Callable[[], bool]]:
+        """The checks a click at ``point`` gets, for an action that goes through UIA instead."""
+
+        def check() -> None:
+            self.gate.check("pointer", point)
+            self._owns(self.gate.window_at(*point))
+
+        def before() -> bool:
+            check()
+            if self.gate.foreground_pid() != self.target_pid:
+                return False  # a real click brings the app to the front, which later key presses need
+            self.gate.check("key")
+            self.sent_input = True
+            return True
+
+        return check, before
+
+    def _show(self, point: tuple[int, int]) -> None:
+        """Fly the companion cursor to what was just done, since the pointer did not go there."""
+        if self.announce is not None and self.glide_ms > 0:
+            with contextlib.suppress(Exception):
+                self.announce(self.gate.cursor_pos(), point, self.glide_ms)
 
     def _owns(self, pid: int | None) -> None:
         if pid is None or pid != self.target_pid:

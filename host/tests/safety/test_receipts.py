@@ -55,6 +55,7 @@ class Host:
         self.snapshot = NO_APP
         self.spent, self.card = "", None
         self.unsure = Unsure()
+        self.mouse_only: set[tuple[int, ...]] = set()
         self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.answers: list[str] = []
         self.messages: list[str] = []

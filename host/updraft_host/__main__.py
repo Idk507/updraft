@@ -58,6 +58,7 @@ from updraft_host.ui.cursor import CursorState
 from updraft_host.ui.review_pill import PillStrings, split_summary
 from updraft_host.ui.settings import SettingsDialog
 from updraft_host.uia import windows
+from updraft_host.uia.actions import Background
 from updraft_host.uia.live import LiveUia, ScreenChanged
 from updraft_host.voice import Voice
 
@@ -151,6 +152,9 @@ class Controller(QObject):
         self.last_own = False  # the engine wrote last_say itself, not the model
         self.receipts = Receipts()  # what really happened to each command of this task
         self.readout = Readout(SapiSpeaker())
+        self.mouse_only: set[tuple[int, ...]] = (
+            set()
+        )  # controls of this task that Background mode leaves alone
         self.screen_changed = 0  # steps in a row refused because the screen was not as looked at
         self.unsure = journal.Unsure.load(audit.path.parent)  # sent, perhaps not done (S4)
         for name in self.unsure.unread:  # their unfinished steps are forgotten: say so
@@ -349,6 +353,7 @@ class Controller(QObject):
             self.paged = self.acted = self.saw_page = False
             self.receipts = Receipts()
             self.readout.new_task()
+            self.mouse_only.clear()  # runtime ids can be used again
             self.unsure.new_task()
         self.screen_changed = 0
         self.last_say, self.last_own = "", False
@@ -705,6 +710,7 @@ class Controller(QObject):
                         uia.focus_is_password,
                         glide_ms=glide.GLIDE_MS,
                         announce=self.shell.cursor.follow,  # thread-safe: the cursor flies along (R4)
+                        background=Background(uia.runtime_id, mouse_only=self.mouse_only),
                     )
                     hands.run(command, element, approved=approved, drop=drop)
             except Unfinished as exc:  # it started and was cut off: not the same as having failed

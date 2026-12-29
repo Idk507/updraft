@@ -111,6 +111,7 @@ class Host:
         self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None
         self.unsure = Unsure()
+        self.mouse_only: set[tuple[int, ...]] = set()
         self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.target: TargetWindow | None = desktop.front
         self.snapshot = NO_APP

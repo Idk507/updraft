@@ -18,6 +18,10 @@ from updraft_host.tools import redact
 MAX_SPOKEN = 400
 PRIVATE_ARGS = ("text", "content", "subject", "body")  # what the audit log replaces with a length
 _ASYNC, _PURGE, _NOT_XML = 1, 2, 16  # SpeechVoiceSpeakFlags
+# A password has no format to recognise, so an answer that talks about one is left on screen.
+_ABOUT_A_SECRET = re.compile(
+    r"\b(pass(word|code|phrase)s?|pin|otp|one[- ]time (code|password)|verification code)\b", re.IGNORECASE
+)
 _MARKDOWN = (
     (re.compile(r"(```|~~~).*?(\1|\Z)", re.DOTALL), " "),  # code is not worth hearing
     (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),
@@ -29,7 +33,7 @@ _MARKDOWN = (
 
 def speakable(text: str, private: Iterable[str] = ()) -> str:
     """``text`` as it may be spoken, or "" if it must not be."""
-    if redact(text) != text:
+    if redact(text) != text or _ABOUT_A_SECRET.search(text):
         return ""
     for value in sorted(private, key=len, reverse=True):
         text = re.sub(re.escape(value), "hidden text", text, flags=re.IGNORECASE)
@@ -37,7 +41,8 @@ def speakable(text: str, private: Iterable[str] = ()) -> str:
         text = pattern.sub(replacement, text)
     text = " ".join(text.split())
     text = "".join(c for c in text if not unicodedata.category(c).startswith("C"))
-    if redact(text) != text:  # markup can split a key so that only now it looks like one
+    # markup or hidden characters can split a key or a word so that only now it looks like one
+    if redact(text) != text or _ABOUT_A_SECRET.search(text):
         return ""
     if len(text) > MAX_SPOKEN:
         cut = text[: MAX_SPOKEN + 1]

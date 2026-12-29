@@ -41,6 +41,7 @@ def speaker(host: base.Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     preferences.save(preferences.Preferences(read_aloud=True))
     made = FakeSpeaker()
     host.readout = Readout(made)
+    host.mouse_only = set()
     return made
 
 

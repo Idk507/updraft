@@ -1,5 +1,11 @@
 # Status
 
+## Background mode
+
+- A plain click, and filling an empty or replaced box in a native app, use the control's UIA pattern, so the
+  pointer does not move. Everything else still uses SendInput. Tried live on the fixture app only.
+- Safety review: pass with notes. A dialog opened by focusing that does not cover the button is not detected.
+
 ## 2026-12-22: scope controls, instant commands
 
 Tested by unit tests and review only. **None of this has been tried live in the running app.**
