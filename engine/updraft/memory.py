@@ -18,10 +18,15 @@ MAX_FACT = 200  # characters
 MAX_GIVEN = 5  # facts handed to the planner for one task
 
 SECRET = re.compile(
-    r"passw|passcode|\bpin\b|\botp\b|\bcvv\b|api.?key|secret(?!ar(?:y|ies|iat))|token|private key"
+    r"passw|passcode|\botp\b|\bcvv\b|api.?key|secret(?!ar(?:y|ies|iat))|token|private key"
     r"|\bssn\b|aadhaar"
     r"|passphrase|\bpwd\b|credential|\blogin is\b|recovery (?:phrase|code)|AIza|github_pat_|xox[bp]-|\beyJ"
-    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA",
+    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA"
+    # "pin" is also something done to the taskbar: only with a number, or said as one that is kept
+    r"|\bpins?\b(?:\s+(?:for|of|to)(?:\s+\w+){1,3}?)?\s*(?:is|was|are|[:=#,-])?\s*\d{3,}"
+    r"|\d{3,}\s+(?:is|as)\s+(?:(?:my|the|a|our)\s+)?(?:\w+\s+)?pin\b"
+    r"|\bpin\s*(?:is\b|was\b|[:=]|code\b|number\b|no\b)"
+    r"|\b(?:atm|upi|card|debit|credit|bank|phone|sim|security|door|gate)\s+pin\b|\bmy\s+pin\b",
     re.IGNORECASE,
 )
 _LONG_NUMBER = re.compile(r"(?:\d[ -]?){9,}")  # a card, account, phone or identity number

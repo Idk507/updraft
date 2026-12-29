@@ -231,3 +231,28 @@ def test_a_date_and_a_time_are_not_a_long_number(fact: str) -> None:
 )
 def test_inv9_card_numbers_are_still_not_kept(fact: str) -> None:
     assert secret(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    ["pin chrome to the taskbar", "pin this window on top", "I pin my favourite folder to quick access"],
+)
+def test_pinning_something_is_not_a_secret(fact: str) -> None:
+    assert not SECRET.search(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "pin 4821",
+        "pin: 4821",
+        "the pin is four eight two one",
+        "4821 is my pin",
+        "pin for my card is 4821",
+        "my atm pin starts with 48",
+        "use 4821 as the gate pin",
+        "PIN=4821",
+    ],
+)
+def test_inv9_a_pin_is_still_not_kept(fact: str) -> None:
+    assert SECRET.search(fact)
