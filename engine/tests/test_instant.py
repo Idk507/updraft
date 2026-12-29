@@ -270,3 +270,9 @@ async def test_a_new_tab_needs_a_browser() -> None:
 async def test_the_time_needs_no_look_and_no_model() -> None:
     _, sent = await start(NoModel(), "what time is it?")
     assert said(sent)[0].startswith("It is ")
+
+
+@pytest.mark.parametrize("phrase", ["mute", "unmute"])
+def test_mute_and_unmute_say_toggled_not_a_state_nobody_checked(phrase: str) -> None:
+    quick = instant.match(phrase)
+    assert quick is not None and quick.done == "Toggled mute."
