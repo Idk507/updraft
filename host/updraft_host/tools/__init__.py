@@ -35,7 +35,7 @@ from updraft_protocol.rules import (
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser, folders, system
+from updraft_host.tools import browser, folders, system, undo
 from updraft_host.tools.job import Job
 
 KINDS = TOOLS
@@ -405,10 +405,39 @@ class ToolRunner:
         note = f" (the old version is saved at {saved})" if saved else ""
         return f"wrote {len(content)} characters to {folders.short(target, self.places())}{note}"
 
+    def undo_folder(self) -> Path:
+        return Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+
+    def last_change(self) -> undo.Change | None:
+        return undo.latest(self.undo_folder())
+
+    def why_not_restore(self, change: undo.Change) -> str:
+        return undo.refusal(change, self.undo_folder(), self.roots())
+
+    def restore(self, change: undo.Change) -> Path | None:
+        """Put the saved copy back. Only for a change the user confirmed on the card (INV-5). The version
+        there now is saved first, and its copy's path returned; None if the file was gone."""
+        self.check_running()
+        if problem := self.why_not_restore(change):
+            raise Precondition(problem)
+        data = change.copy.read_bytes()  # before anything that prunes old copies
+        target = change.original
+        target.parent.mkdir(parents=True, exist_ok=True)
+        saved = self._keep(target) if target.exists() else None
+        descriptor, name = tempfile.mkstemp(prefix=".updraft-undo-", suffix=".tmp", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(data)
+            self.check_running()  # Stop may have come in the meantime (INV-2)
+            os.replace(name, target)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return saved
+
     def _keep(self, target: Path) -> Path:
         """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older
         than 30 days are removed."""
-        folder = Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+        folder = self.undo_folder()
         folder.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         for number in range(1000):

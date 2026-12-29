@@ -76,3 +76,10 @@ Tested by unit tests and review only. **None of this has been tried live in the 
   during a drag drops the item where the pointer is (cancelling would need input after the pause, INV-2);
   running a saved routine can ask about an address that typing the same words would not (the host trusts
   only what was typed).
+
+## 2026-12-30: overnight additions
+
+Unit tests only. **None of this has been tried live in the running app.**
+
+- "Undo" or "undo that" (exact) puts back the last file Updraft replaced, always after a Confirm card that names
+  it. The host alone reads the undo index; the version there now is saved first, so undo again switches back.

@@ -110,6 +110,7 @@ class Host:
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None
+        self.undo = None
         self.unsure = Unsure()
         self.mouse_only: set[tuple[int, ...]] = set()
         self.asking = False

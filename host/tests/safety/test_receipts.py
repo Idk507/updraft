@@ -55,6 +55,7 @@ class Host:
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
         self.spent, self.card = "", None
+        self.undo = None
         self.unsure = Unsure()
         self.mouse_only: set[tuple[int, ...]] = set()
         self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))

@@ -353,3 +353,7 @@ async def test_inv4_words_the_host_takes_as_a_question_never_become_the_task(
 async def test_inv4_a_question_with_no_task_yet_does_not_become_the_task(desk: Desk) -> None:
     assert await desk.tell("what time is it!?")
     assert desk.session.task is None and not desk.prompts
+
+
+def test_inv7_a_routine_cannot_take_the_name_of_undo(tmp_path: Path) -> None:
+    assert "already means something" in Routines(tmp_path / "r.md").save("undo", "delete things")
