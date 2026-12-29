@@ -14,11 +14,13 @@ import pytest
 import updraft_protocol as p
 from PySide6.QtWidgets import QApplication
 from updraft_host import __main__ as main
+from updraft_host import journal
 from updraft_host.__main__ import NO_APP, Controller
 from updraft_host.audit import AuditLog
 from updraft_host.input.executor import Precondition
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.journal import Unsure
+from updraft_host.readout import Readout
 from updraft_host.receipts import NOTHING_RAN, TROUBLE, Outcome, Receipts, describe, outcome_of
 from updraft_host.ui.answer_view import AnswerView
 from updraft_host.ui.cursor import CursorState
@@ -35,6 +37,7 @@ class Host:
     on_executed = Controller.on_executed
     on_cancelled = Controller.on_cancelled
     complete = Controller.complete
+    on_message = Controller.on_message
     interrupt = Controller.interrupt
     check = Controller.check
     stale = Controller.stale
@@ -43,11 +46,17 @@ class Host:
         self.audit = AuditLog(directory)
         self.drive = drive
         self.running, self.starting, self.spoken, self.tainted = True, False, False, False
+        self.acted, self.paged, self.apps = False, False, ()
+        self.saw_page = False
+        self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "make a note", ""
+        self.last_own = False
         self.receipts, self.pending, self.target = Receipts(), {}, None
         self.snapshot = NO_APP
         self.spent, self.card = "", None
         self.unsure = Unsure()
+        self.mouse_only: set[tuple[int, ...]] = set()
+        self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.answers: list[str] = []
         self.messages: list[str] = []
         self.cursors: list[CursorState] = []
@@ -83,7 +92,9 @@ class Host:
             self.ran.append(command.kind)
             return ""
 
-        return SimpleNamespace(run=run, needs_review=lambda command: "")
+        return SimpleNamespace(
+            run=run, needs_review=lambda command: "", located=lambda line: line, left_behind=lambda line: []
+        )
 
     def log(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.audit.path.read_text(encoding="utf-8").splitlines()]
@@ -308,6 +319,16 @@ def test_inv10_the_model_cannot_pass_its_own_list_off_as_the_record() -> None:
     assert "not checked" in shown
 
 
+def test_inv10_exit_when_done_fails_when_the_engine_gave_up(tmp_path: Path) -> None:
+    host = Host(tmp_path)
+    exits: list[bool] = []
+    host.finish_exit = lambda *, failed: exits.append(failed)  # type: ignore[method-assign]
+    host.on_message(p.State(state="Done", failed=True))  # type: ignore[misc]
+    assert exits == [True]
+    assert "I could not finish that." in host.messages
+    assert "Done." not in host.messages
+
+
 @pytest.mark.parametrize(("fails", "failed"), [(None, False), (Precondition("disk full"), True)])
 def test_inv10_exit_when_done_fails_when_not_every_step_succeeded(
     tmp_path: Path, fails: Exception | None, failed: bool
@@ -319,3 +340,41 @@ def test_inv10_exit_when_done_fails_when_not_every_step_succeeded(
     host.on_command(write())  # type: ignore[misc]
     host.complete()  # type: ignore[misc]
     assert exits == [failed]
+
+
+@pytest.mark.parametrize(("source", "adds"), [("typed", True), ("voice", False)])
+def test_inv7_typing_after_a_pause_keeps_what_was_read_and_voice_starts_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, adds: bool
+) -> None:
+    host = Host(tmp_path)
+    host.voice = SimpleNamespace(cancel=lambda: None)  # type: ignore[attr-defined]
+    host.settings, host.args = None, SimpleNamespace(mode="drive")  # type: ignore[attr-defined]
+    host.ensure_bar = lambda: True  # type: ignore[attr-defined]
+    host.shell.is_blocked = False
+    host.shell.release_bar_focus = lambda: None
+    begun: list[bool] = []
+    monkeypatch.setattr(host, "begin", lambda *a, follow_up=False: begun.append(follow_up), raising=False)
+    monkeypatch.setattr(main.QTimer, "singleShot", lambda _ms, job: job())
+    host.running, host.follow_up, host.task = False, True, "fill in the form"
+    host.tainted = host.paged = host.acted = True
+    before = host.receipts
+    host.on_task("use Ann instead", source)
+    assert begun == [adds] and not host.follow_up
+    assert (host.tainted, host.paged, host.acted) == (adds, adds, adds)
+    assert (host.receipts is before) is adds
+    assert host.task == ("fill in the form\nuse Ann instead" if adds else "use Ann instead")
+
+
+def test_a_drag_is_named_by_both_ends_and_is_not_blindly_repeated() -> None:
+    screen = p.UiaSnapshot(
+        window=p.WindowInfo(hwnd=1, title="", process="app.exe"),
+        elements=[
+            p.Element(eid=eid, type="ListItem", name=name, bounds=(0, 0, 9, 9))
+            for eid, name in (("e1", "a.txt"), ("e2", "Archive"), ("e3", "Old"))
+        ],
+    )
+    first = p.Command(cid="c", kind="drag", target="e1", args={"to": "e2"})
+    other = first.model_copy(update={"args": {"to": "e3"}})
+    assert describe(first, screen) == "drag ListItem `a.txt` onto ListItem `Archive`"
+    assert not journal.safe_to_repeat(first)
+    assert journal.fingerprint(first, screen) != journal.fingerprint(other, screen)

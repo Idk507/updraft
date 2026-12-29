@@ -262,8 +262,10 @@ def test_inv4_a_shortcut_that_cannot_be_read_is_not_opened(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows shortcuts")
 def test_the_target_of_a_real_shortcut_is_read(tmp_path: Path) -> None:
+    import comtypes
     from comtypes.client import CreateObject
 
+    comtypes.CoInitialize()  # this thread may not have used COM yet
     link = tmp_path / "a.lnk"
     target = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
     shortcut = CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(link))

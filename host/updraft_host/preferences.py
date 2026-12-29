@@ -19,6 +19,7 @@ VERSION = 2  # 1 was written while Watch-only was the default; a saved "watch" t
 @dataclass(frozen=True)
 class Preferences:
     mode: Mode = "drive"  # ADR 0012: Updraft acts by default; Watch-only is one click away in Settings
+    read_aloud: bool = False  # speak answers with the Windows voice
 
 
 def path() -> Path:
@@ -39,7 +40,10 @@ def load() -> Preferences:
         return Preferences(mode="watch")
     if data.get("version") != VERSION:
         return Preferences()
-    return Preferences(mode="drive" if data.get("mode") == "drive" else "watch")  # unclear means do nothing
+    return Preferences(
+        mode="drive" if data.get("mode") == "drive" else "watch",  # unclear means do nothing
+        read_aloud=data.get("read_aloud") is True,
+    )
 
 
 def save(preferences: Preferences) -> None:

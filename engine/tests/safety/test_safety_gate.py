@@ -3,7 +3,7 @@
 from typing import Any
 
 import pytest
-from updraft.safety.gate import review
+from updraft.safety.gate import describe, review
 from updraft_protocol import Command, Element, UiaSnapshot, WindowInfo, rules
 
 
@@ -156,7 +156,7 @@ def test_a_command_too_long_to_show_or_with_hidden_characters_is_refused() -> No
     assert _tool("shell", command="   ") == "deny"
 
 
-@pytest.mark.parametrize("path", ["demo/hello.py", "demo\\notes.txt", "a.md"])
+@pytest.mark.parametrize("path", ["demo/hello.json", "demo\\notes.txt", "a.md"])
 def test_a_plain_file_in_the_work_folder_is_allowed(path: str) -> None:
     assert _tool("write_file", path=path, content="x") == "allow"
 
@@ -496,3 +496,45 @@ def test_inv9_stored_password_screens_are_refused(line: str) -> None:
 )
 def test_inv9_ordinary_commands_near_the_password_rule_are_not_refused(line: str) -> None:
     assert _tool("shell", command=line) != "deny"
+
+
+@pytest.mark.parametrize("path", ["", ".", "./"])
+def test_inv7_list_folder_of_the_work_folder_does_not_taint(path: str) -> None:
+    assert not rules.taints("list_folder", {"path": path, "match": ".txt"})
+
+
+@pytest.mark.parametrize("path", ["~/Downloads", "~/Desktop", "sub", "..", "./.."])
+def test_inv7_list_folder_of_anywhere_else_still_taints(path: str) -> None:
+    assert rules.taints("list_folder", {"path": path})
+
+
+def _drag(source: str = "report.txt", to: str = "Recycle Bin", target: str = "e1", end: str = "e2") -> Any:
+    first = el(source, "ListItem")
+    screen = snap(first, el(to, "ListItem").model_copy(update={"eid": "e2"}))
+    command = Command(cid="c1", kind="drag", target=target, args={"to": end})
+    return review(command, screen, "tidy up"), screen, command
+
+
+def test_inv5_a_drag_always_needs_review_even_between_two_plain_items() -> None:
+    for source, to in (("report.txt", "Recycle Bin"), ("a.txt", "Archive")):
+        result, screen, command = _drag(source, to)
+        assert result.command.verdict == "confirm"
+        assert describe(command, screen) == f"Drag ListItem '{source}' onto ListItem '{to}'"
+
+
+@pytest.mark.parametrize(
+    ("source", "to", "target", "end"),
+    [
+        ("a", "b", "e1", "e9"),
+        ("a", "b", "e9", "e2"),
+        ("a", "b", "e1", "e1"),
+        ("a", "b", "e1", ""),
+        ("a", "Terminal 1, powershell", "e1", "e2"),
+        ("Terminal 1, powershell", "b", "e1", "e2"),
+        ("a", "updraft-memory", "e1", "e2"),
+    ],
+)
+def test_inv4_a_drag_that_cannot_be_checked_or_is_off_limits_is_denied(
+    source: str, to: str, target: str, end: str
+) -> None:
+    assert _drag(source, to, target, end)[0].command.verdict == "deny"

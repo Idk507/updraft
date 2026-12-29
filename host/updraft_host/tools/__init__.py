@@ -22,19 +22,29 @@ from pathlib import Path, PureWindowsPath
 from typing import IO
 
 from updraft_protocol import Command
-from updraft_protocol.rules import DENIED_EXES, HIDING_CHARACTERS, KNOWN_APPS, RUNNABLE
+from updraft_protocol.rules import (
+    DENIED_EXES,
+    HIDING_CHARACTERS,
+    KNOWN_APPS,
+    RUNNABLE,
+    TOOLS,
+    is_web_address,
+    taints,
+)
 
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser, system
+from updraft_host.tools import browser, folders, system
 from updraft_host.tools.job import Job
 
-KINDS = frozenset({"shell", "write_file", "make_folder", "open_app", "browse", "system_info"})
+KINDS = TOOLS
 COMMAND_TIMEOUT_S = 90.0  # a command that ran without asking
 APPROVED_TIMEOUT_S = 900.0  # one the user confirmed: downloads and builds take minutes
 MAX_OUTPUT_BYTES = 50_000_000  # a command that prints more than this is stopped before it fills the disk
 MAX_OUTPUT = 4000
+MAX_LISTED = 60
+SIZING_LIMIT_S = 5.0  # counting what is inside folders stops here
 MAX_WRITTEN_BYTES = 5_000_000_000  # a command that ran without asking; large clones fit
 APPROVED_MAX_WRITTEN_BYTES = 10_000_000_000  # by one the user confirmed
 MIN_FREE_BYTES = 2_000_000_000  # below this much free space, a command that has written a lot is stopped
@@ -50,6 +60,8 @@ _SECRET_VALUE = re.compile(
     r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
     r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
 )
+# The apps _open hands a file or folder to. Any other is only started.
+TAKES_A_PATH = frozenset({"explorer", "vscode", "notepad", "paint", "chrome"})
 
 
 def redact(text: str) -> str:
@@ -115,14 +127,49 @@ def _app_command(app: str) -> list[str] | None:
 def _start_menu_shortcut(name: str) -> Path | None:
     """The Start menu entry with exactly this name. A near match could be a different app than the one the
     user read on the review card."""
+    name = {"edge": "microsoft edge"}.get(name, name)
     for var in ("ProgramData", "APPDATA"):
-        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        # The whole menu: some installers (Docker Desktop) put their entry beside Programs, not in it.
+        root = Path(os.environ.get(var, "")) / "Microsoft" / "Windows" / "Start Menu"
         if not root.is_dir():
             continue
         for link in root.rglob("*.lnk"):
             if link.stem.lower() == name:
                 return link
     return None
+
+
+def _store_app(name: str) -> str | None:
+    """The id of the Store app with exactly this name. Store apps have no shortcut file, only an entry in
+    Windows' own list; a packaged one has "!" in its id."""
+    shell = shutil.which("powershell")
+    if shell is None:
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv
+            [shell, "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+            capture_output=True, timeout=20, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    try:
+        found = json.loads(done.stdout.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    for app in found if isinstance(found, list) else [found]:
+        if str(app.get("Name", "")).lower() == name and "!" in str(app.get("AppID", "")):
+            return str(app["AppID"])
+    return None
+
+
+# Packages behind Store apps that are never opened, whatever they are called in the user's language.
+_DENIED_PACKAGES = re.compile(
+    r"WindowsTerminal|WindowsSubsystemForLinux|SUSE|Fedora|Alpine|QuickAssist|Claude|Anthropic|immersivecontrolpanel|SecHealthUI|PowerShell|Bitwarden|1Password|KeePass|Dashlane|"
+    r"LastPass|Enpass|NordPass|Keeper|Ubuntu|Debian|KaliLinux|openSUSE|PythonSoftware|Updraft",
+    re.IGNORECASE,
+)
 
 
 def _shortcut_target(link: Path) -> str:
@@ -150,6 +197,10 @@ def _denied_target(target: str) -> bool:
     return program.name.lower() in NEVER or (ending == ".exe" and program.stem.lower() in DENIED_EXES)
 
 
+LINK_OUT = "a link in the work folder leads outside it; use list_folder to see names"
+MAX_LINK_CHECK = 20_000  # entries
+
+
 @dataclass
 class ToolRunner:
     workspace: Path
@@ -168,7 +219,20 @@ class ToolRunner:
     started: bool = field(default=False, init=False)  # True once anything may have had an effect (S4)
 
     def resolve(self, path: str) -> Path:
-        return (self.workspace / os.path.expandvars(os.path.expanduser(path))).resolve()
+        path = folders.expand(path, self.places())
+        full = self.workspace / os.path.expandvars(os.path.expanduser(path))
+        # A network path is never inside our folders, and looking it up could hang on a server that is away.
+        return full if str(full).startswith("\\\\") else full.resolve()
+
+    def places(self) -> dict[str, Path]:
+        return folders.real(self.home or Path.home())
+
+    def located(self, line: str) -> str:
+        """A command as it will run, with the user's own folders where they really are."""
+        return folders.expand_line(line, self.places())
+
+    def left_behind(self, line: str) -> list[str]:
+        return folders.left_behind(line, self.places(), self.home or Path.home())
 
     def roots(self) -> list[Path]:
         """Where files may be created or replaced without asking: the work folder and the user's own folders,
@@ -179,6 +243,7 @@ class ToolRunner:
         places += [
             home / "OneDrive" / name for name in names
         ]  # not "OneDrive - <company>": that syncs to an employer
+        places += [place for place in self.places().values() if folders.is_private(place, home)]
         return [self.workspace.resolve(), *places]
 
     def inside(self, path: Path) -> bool:
@@ -187,7 +252,16 @@ class ToolRunner:
     def needs_review(self, command: Command) -> str:
         """What only the disk can tell the rules: a reason to ask the user first, or ""."""
         args = command.args
-        if command.kind in ("write_file", "make_folder", "open_app") and args.get("path"):
+        if command.kind == "open_app" and is_web_address(str(args.get("path") or "")):
+            return ""  # an address, already judged by the rules
+        if command.kind == "shell":
+            named: list[str] = []
+            folders.expand_line(str(args.get("command", "")), self.places(), named.append)
+            home = self.home or Path.home()
+            real = [self.places()[name] for name in named]
+            if not all(folders.is_private(place, home) and self.inside(place.resolve()) for place in real):
+                return "that folder is shared or on a network, so others may see the change"
+        if command.kind in ("write_file", "make_folder", "open_app", "list_folder") and args.get("path"):
             try:
                 target = self.resolve(str(args["path"]))
             except (OSError, ValueError):
@@ -218,20 +292,40 @@ class ToolRunner:
                 case "system_info":
                     return _shorten(system.report(str(args.get("topic", "")), self.check_running))
                 case "shell":
+                    if not approved:
+                        self._refuse_links(str(args["command"]))
                     # A command the user confirmed, or an everyday one such as a download, may take minutes.
                     return self._shell(
-                        str(args["command"]),
+                        self.located(str(args["command"])),
                         long=approved or command.reversibility == "R1",
                         max_written=self.approved_max_written if approved else self.max_written,
                     )
                 case "make_folder":
                     folder = self.resolve(str(args["path"]))
                     folder.mkdir(parents=True, exist_ok=True)
-                    return f"folder ready: {folder}"
+                    return f"folder ready: {folders.short(folder, self.places())}"
                 case "write_file":
                     return self._write(str(args["path"]), str(args.get("content", "")), approved)
                 case "open_app":
                     return self._open(str(args["app"]).lower(), str(args.get("path") or ""))
+                case "list_folder":
+                    return redact(
+                        self._list(
+                            str(args.get("path") or ""),
+                            str(args.get("match") or ""),
+                            args.get("sort") == "size",
+                        )
+                    )
+                case "wait":
+                    until = time.monotonic() + float(args["seconds"])
+                    while time.monotonic() < until:
+                        self.check_running()
+                        time.sleep(0.1)
+                    return ""
+                case "compose_email":
+                    fields = (str(args.get(k) or "") for k in ("to", "subject", "body"))
+                    browser.open_own(browser.compose_address(str(args["service"]), *fields))
+                    return "a draft is open in Chrome. It has not been sent"
                 case _:
                     url = str(args.get("url") or "")
                     if url:
@@ -241,6 +335,62 @@ class ToolRunner:
                     return _shorten(page)
         except (OSError, browser.BrowserError) as exc:
             raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _list(self, path: str, match: str, by_size: bool = False) -> str:
+        """Newest first, so what was just downloaded is never cut off, or largest first, folders counted with
+        what is in them. Names, sizes and dates only."""
+        folder = self.resolve(path) if path else self.workspace
+        rows = []
+        until = time.monotonic() + SIZING_LIMIT_S
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if match.lower() in entry.name.lower():
+                    with contextlib.suppress(OSError):
+                        info = entry.stat()
+                        is_dir, size = entry.is_dir(), info.st_size
+                        if by_size and is_dir:
+                            own = entry.stat(follow_symlinks=False)
+                            linked = getattr(own, "st_file_attributes", 0) & 0x400  # a junction or link
+                            size = 0 if linked else self._folder_size(entry.path, until)
+                        rows.append((info.st_mtime, entry.name, is_dir, size))
+        rows.sort(key=lambda r: r[3] if by_size else r[0], reverse=True)
+
+        def kind(is_dir: bool, size: int) -> str:
+            if not is_dir:
+                return _size(size)
+            return f"{_size(size)} folder" if by_size else "folder"
+
+        lines = [
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {name}"
+            for when, name, is_dir, size in rows[:MAX_LISTED]
+        ]
+        rest = "smaller" if by_size else "older"
+        more = f"\n... and {len(rows) - MAX_LISTED} {rest} ones" if len(rows) > MAX_LISTED else ""
+        if by_size and time.monotonic() > until:
+            more += "\n(folder sizes are partial: counting them took too long)"
+        return (
+            "\n".join(lines) + more if lines else "nothing there matches" if match else "the folder is empty"
+        )
+
+    def _folder_size(self, path: str, until: float) -> int:
+        """The bytes of the files under ``path``. Links and junctions are not followed."""
+        total, stack = 0, [path]
+        while stack and time.monotonic() < until:
+            self.check_running()
+            with contextlib.suppress(OSError), os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    self.check_running()
+                    if time.monotonic() >= until:
+                        break
+                    with contextlib.suppress(OSError):
+                        info = entry.stat(follow_symlinks=False)
+                        if getattr(info, "st_file_attributes", 0) & 0x400:  # a reparse point leads elsewhere
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += info.st_size
+        return total
 
     def _write(self, path: str, content: str, approved: bool) -> str:
         target = self.resolve(path)
@@ -253,7 +403,7 @@ class ToolRunner:
         with target.open("w", encoding="utf-8", newline="") as file:
             file.write(content)
         note = f" (the old version is saved at {saved})" if saved else ""
-        return f"wrote {len(content)} characters to {target}{note}"
+        return f"wrote {len(content)} characters to {folders.short(target, self.places())}{note}"
 
     def _keep(self, target: Path) -> Path:
         """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older
@@ -280,10 +430,17 @@ class ToolRunner:
         return copy
 
     def _open(self, app: str, path: str) -> str:
-        target = str(self.resolve(path)) if path else ""
         if app == "chrome":
-            browser.open_window(target)
-            return "Chrome is open (Updraft's own profile, without your logins)"
+            if path and not is_web_address(path):
+                path = self.resolve(path).as_uri()
+            browser.open_own(path)
+            return "Chrome is open"
+        if path and (app not in TAKES_A_PATH or is_web_address(path)):
+            self.started = False  # said, not dropped: the app would open without it and look like a success
+            raise Precondition(
+                "I can only open a file or folder with explorer, vscode, notepad, paint or chrome"
+            )
+        target = str(self.resolve(path)) if path else ""
         if app in KNOWN_APPS:
             argv = _app_command(app)
             if argv is None:
@@ -296,7 +453,19 @@ class ToolRunner:
             return f"opened {app}" + (f" with {target}" if target else "")
         link = _start_menu_shortcut(app)
         if link is None:
-            raise Precondition(f"I could not find an app called {app!r} in the Start menu")
+            app_id = _store_app(app)
+            if app_id is None:
+                self.started = False
+                raise Precondition(
+                    f"I could not find an app called {app!r} in the Start menu. Try its full name there"
+                )
+            if _DENIED_PACKAGES.search(app_id) or not re.fullmatch(r"[\w.-]+![\w.-]+", app_id, re.ASCII):
+                self.started = False
+                raise DispatchRefused("denied", f"{app!r} is a program I never open")
+            self.check_running()  # the lookup takes a moment, and Stop may have come (INV-2)
+            explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
+            subprocess.Popen([str(explorer), f"shell:AppsFolder\\{app_id}"])  # noqa: S603 - checked id
+            return f"opened {app}"
         try:
             program = _shortcut_target(link)
         except Exception as exc:  # COM errors are not OSError; unchecked means not opened
@@ -304,6 +473,7 @@ class ToolRunner:
         if _denied_target(program):
             self.started = False  # nothing ran, so this step is not "unknown" afterwards
             raise DispatchRefused("denied", f"{link.stem!r} starts a program I never open")
+        self.check_running()
         os.startfile(link)  # noqa: S606 - the user confirmed this app by name
         return f"opened {link.stem}"
 
@@ -324,6 +494,41 @@ class ToolRunner:
             message = f"I stopped the command because {reason}. What it wrote is still there."
             self.progress(message)  # on screen for the user, not only in the planner's error
             raise Unfinished(message)
+
+    def _refuse_links(self, line: str) -> None:
+        """A listing of the work folder does not count as outside text, so it must not show the names behind
+        a link that leads out of it. Text alone cannot show this; the disk can."""
+        words = line.split()
+        if (
+            not words
+            or words[0].lower() not in {"get-childitem", "dir", "ls"}
+            or taints("shell", {"command": line})
+        ):
+            return
+        root = self.workspace.resolve()
+        flags = [w[1:].lower() for w in words[1:] if w.startswith("-")]
+        deep = any(f == "s" or (f and ("recurse".startswith(f) or "depth".startswith(f))) for f in flags)
+        pending = [root] if deep else []
+        for word in words[1:]:
+            if not word.startswith("-") and not (self.workspace / word).resolve().is_relative_to(root):
+                raise Precondition(LINK_OUT)
+        looked = 0
+        while pending:
+            try:
+                with os.scandir(pending.pop()) as found:
+                    entries = list(found)
+                for entry in entries:
+                    looked += 1
+                    self.check_running()
+                    if looked > MAX_LINK_CHECK:
+                        raise Precondition("too much to check for links: list one folder, or use list_folder")
+                    if getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
+                        if not Path(entry.path).resolve().is_relative_to(root):
+                            raise Precondition(LINK_OUT)
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+            except OSError as exc:
+                raise Precondition("I could not check for links there: use list_folder") from exc
 
     def _shell(self, line: str, *, long: bool, max_written: int) -> str:
         shell = shutil.which("pwsh") or shutil.which("powershell")

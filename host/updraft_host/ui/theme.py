@@ -262,6 +262,7 @@ class Kind(Enum):
     NEUTRAL = "neutral"
     OUTLINE = "outline"
     GHOST = "ghost"
+    TAB = "tab"  # quiet until checked, so a chosen tab never competes with the primary button
 
 
 class Icon(Enum):
@@ -321,7 +322,7 @@ class PillButton(QPushButton):
     def paintEvent(self, event: QPaintEvent) -> None:
         t = current()
         hovered = self.underMouse() and self.isEnabled()
-        filled = self._kind in (Kind.SOLID, Kind.DANGER) or self.isChecked()
+        filled = self._kind in (Kind.SOLID, Kind.DANGER) or (self.isChecked() and self._kind is not Kind.TAB)
         active = hovered or self.isDown()
         border: QColor | None = None
         fill: QColor | None
@@ -334,6 +335,9 @@ class PillButton(QPushButton):
         elif self._kind is Kind.GHOST:
             fill = t.control_hover if active else None
             ink = t.text
+        elif self._kind is Kind.TAB:
+            fill = t.control_hover if active else (t.control if self.isChecked() else None)
+            ink = t.text if active or self.isChecked() else t.muted
         elif self._kind is Kind.OUTLINE:
             fill = t.control_hover if active else t.surface
             ink = t.text

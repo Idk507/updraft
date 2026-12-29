@@ -5,6 +5,7 @@
 - Built so far: R1 (act), R2 (orb), R4 (cursor), the instant commands of R5, and offline parts of R3 that are not
   wired in ([ADR 0015](0015-sight.md), Proposed); see the log in docs/proposals/PROGRESS.md. Terminals stay on the
   denylist, and so does claude.exe: typing into a terminal would bypass the review of terminal commands.
+- Extended by [ADR 0016](0016-work-across-the-laptop.md) (own Chrome, other windows, email drafts).
 - Evidence: [docs/research/2026-12-freefall-deep-dive.md](../research/2026-12-freefall-deep-dive.md)
 
 ## Context

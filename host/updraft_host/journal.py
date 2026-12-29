@@ -27,11 +27,26 @@ MAX_LINES = 8  # how many the planner is told about, newest last
 MAX_RECORD = 65_536  # characters; a longer audit line is skipped, not read into memory
 # Doing one of these a second time changes nothing that doing it once did not.
 _REPEATABLE_KINDS = frozenset(
-    {"done", "system_info", "browse", "scroll", "make_folder", "write_file", "open_app"}
+    {
+        "done",
+        "system_info",
+        "browse",
+        "scroll",
+        "make_folder",
+        "write_file",
+        "open_app",
+        "right_click",
+        "hover",
+        "switch_window",
+        "wait",
+        "compose_email",
+        "list_folder",
+    }
 )
 _NAVIGATION_KEYS = frozenset(
     {"tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+a",
-     "ctrl+home", "ctrl+end"}
+     "ctrl+home", "ctrl+end", "escape", "ctrl+tab", "ctrl+shift+tab", "ctrl+l", "ctrl+f",
+     "volumeup", "volumedown", "volumemute", "medianext", "mediaprev", "mediaplaypause"}
 )  # fmt: skip
 
 
@@ -71,6 +86,8 @@ def fingerprint(command: Command, snapshot: UiaSnapshot) -> str:
         parts += [snapshot.window.process.lower(), *_control(element)]
         if command.kind == "press":
             parts.append(_keys(command))
+        elif command.kind == "drag":
+            parts += _control(next((e for e in snapshot.elements if e.eid == args.get("to")), None))
         elif command.kind == "type":
             parts += [len(str(args.get("text", ""))), bool(args.get("clear"))]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]

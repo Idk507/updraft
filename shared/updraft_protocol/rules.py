@@ -11,6 +11,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from updraft_protocol.messages import Command, Element, UiaSnapshot, Verdict
 
@@ -84,16 +85,50 @@ SAFE_KEYS = frozenset(
     {
         "enter", "tab", "shift+tab", "backspace", "delete", "space", "up", "down", "left", "right",
         "home", "end", "pageup", "pagedown", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+end", "ctrl+home",
+        "escape", "ctrl+tab", "ctrl+shift+tab", "volumeup", "volumedown", "volumemute",
+        "medianext", "mediaprev", "mediaplaypause",
     }
 )  # fmt: skip
-CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n"})
+BROWSERS = frozenset(
+    {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe",
+     "chromium.exe", "librewolf.exe", "zen.exe", "iexplore.exe"}
+)  # fmt: skip
+# New tab, address bar, find in page, print. In another app the same keys can do anything, so only here.
+BROWSER_KEYS = frozenset({"ctrl+t", "ctrl+l", "ctrl+f", "ctrl+p"})
+# Home pages whose address does not follow from the name the user says.
+SITES = {
+    "gmail": "mail.google.com", "google calendar": "calendar.google.com", "google drive": "drive.google.com",
+    "google docs": "docs.google.com", "google sheets": "sheets.google.com", "google maps": "maps.google.com",
+    "my calendar": "calendar.google.com",
+    "outlook": "outlook.live.com", "whatsapp": "web.whatsapp.com", "chatgpt": "chatgpt.com",
+}  # fmt: skip
+# An address in the user's words, whole: "o'brien@x.com" must not count as brien@x.com.
+_GIVEN_EMAIL = re.compile(
+    r"""(?<![^\s<(,;:"])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?!\w)""", re.IGNORECASE
+)
+# Menu items that run, paste or end something. "Open" does so only in Explorer's menus; elsewhere it is a
+# dialog.
+MENU_RISK = re.compile(
+    r"\s*(?:run\s+\w|paste|empty|restart|shut ?down|sleep|sign out|log ?out|clear|end task|eject|disconnect)",
+    re.IGNORECASE,
+)
+_MENU_OPEN = re.compile(r"\s*(?:open|edit|print|extract|mount)\b", re.IGNORECASE)
+EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
+MAIL_SERVICES = frozenset({"gmail", "outlook"})
+MAX_EMAIL = 3000  # subject and body together: they travel in the address of the compose page
+MAX_WAIT_S = 10
+MAX_ROW_LABEL = 40
+CONFIRM_KEYS = frozenset({"ctrl+s", "ctrl+enter", "ctrl+n", "ctrl+c"})
 # INV-7: typed values that could become a URL, path, address, script or amount.
 RISKY_VALUES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a web address", re.compile(r"(https?://|\bwww\.)\S+", re.IGNORECASE)),
     ("a web address", SCHEMELESS_ADDRESS),
     ("an email address", re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")),
     ("a file path", re.compile(r"([a-zA-Z]:\\|\\\\|%\w+%|\.\.[\\/])\S*")),
-    ("an amount of money", re.compile(r"([$€£₹]\s?\d|\b\d+(\.\d+)?\s?(usd|inr|eur|rs)\b)", re.IGNORECASE)),
+    (
+        "an amount of money",
+        re.compile(r"([$€£₹]\s?\d(?:[\d,.]*\d)?|\b\d+(\.\d+)?\s?(usd|inr|eur|rs)\b)", re.IGNORECASE),
+    ),
     (
         "a command or script",
         re.compile(r"\b(powershell|cmd(\.exe)?|curl|invoke-|rm |del |reg add)", re.IGNORECASE),
@@ -113,7 +148,8 @@ READ_ONLY_COMMAND = re.compile(
     re.IGNORECASE,
 )
 # The only kinds of file that are created without asking. Anything else might run when opened.
-PLAIN_SUFFIXES = (".txt", ".md", ".csv", ".json", ".py", ".toml", ".yaml", ".yml", ".log")
+# Written or renamed to without asking. Not .py: Python runs some by name alone (conftest, sitecustomize).
+PLAIN_SUFFIXES = (".txt", ".md", ".csv", ".json", ".toml", ".yaml", ".yml", ".log")
 MAX_COMMAND_LINES = 12
 # Characters that make a command look different from what it is: controls, bidi overrides, zero-width marks,
 # Unicode line separators, and a bare carriage return.
@@ -136,8 +172,14 @@ USER_FOLDER = re.compile(
     re.IGNORECASE,
 )
 _REF = r"[a-z0-9][a-z0-9._/-]{0,100}(?::[A-Za-z0-9._-]{1,128})?"  # a container image name
+_QUOTED = (  # the same in quotes, where a name may hold spaces. Nothing in it can expand or be a wildcard
+    r"(?:~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)"
+    r"(?:[\\/][A-Za-z0-9_][A-Za-z0-9_.,()&+ -]*)*"
+    r"|[A-Za-z0-9_][A-Za-z0-9_.,()&+ \\/-]*)"
+)
 _ARG = (
-    r"(?:~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
+    rf"(?:'{_QUOTED}'|\"{_QUOTED}\""
+    r"|~[\\/](?:Desktop|Documents|Downloads|Pictures|Music|Videos)(?:[\\/][A-Za-z0-9_.-]+)*"
     r"|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*)"
 )  # a plain path: no options, no spaces, no drive letters
 # Everyday commands that run without a card. One command, literal spaces, no pipes, quotes or variables.
@@ -156,10 +198,11 @@ KNOWN_SAFE_COMMAND = re.compile(
     rf"|(?:Move-Item|Rename-Item)(?:[ ]+-(?:Path|LiteralPath))?[ ]+{_ARG}"
     rf"(?:[ ]+-(?:Destination|NewName))?[ ]+{_ARG}"
     rf"|(?:mkdir|md)[ ]+{_ARG}"
+    r"|(?-i:rundll32\.exe user32\.dll,LockWorkStation)"  # locks the screen; only written exactly so
     r"|Get-(?:Process|Service|ChildItem|Content|Item|Location|Date|Volume|PSDrive|ComputerInfo|Disk"
     r"|NetAdapter|NetIPAddress|Command|Help|Host|Uptime)"
     rf"(?:[ ]+(?:-?[A-Za-z0-9_.-][A-Za-z0-9_.\\/-]*|{_ARG}))*",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 # INV-9: ways a command can read the saved API key or Updraft's own settings. Refused outright, so there is no
 # card to approve by mistake. Second line of defence: the key is also kept out of every command's environment.
@@ -171,8 +214,16 @@ STORED_SECRETS = re.compile(
     r"|\bkeymgr\.(?:dll|cpl)\b|\brundll32\b[^|;\n]*\bkeymgr\b|\bKRShowKeyMgr\b|\bcredwiz\b"
     r"|1206F5F1-0569-412C-8FEC-3204630DFB70"
     r"|\bupdraf~\d"  # the folder's 8.3 short name
-    r"|\.upd\w*[*?]"  # a wildcard that would match the folder
+    r"|\.upd\w*[*?]|\.\[u\]|[\\/]\*\w*draft[\\/]"  # wildcards that would match the folder
+    r"|(?:^|[\\/'\"\s~=(,;])\.u\w*[*?\[]"
+    r"|updraft-(?:memory|history|routines)"  # the files it keeps for the user, whichever way they are reached
     r"|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
+    re.IGNORECASE,
+)
+# Updraft's own folder and the facts, history and routines in it, as a window or control shows them. No step
+# may act there, or a page could steer the agent into writing what it will later be told to remember (INV-7).
+MEMORY_PLACE = re.compile(
+    r"updraft-(?:memory|history|routines)|\bupdraf~\d|(?:^|[\\/'\"\s~=(,;])\.updraft(?=$|[\\/'\"\s),;*])",
     re.IGNORECASE,
 )
 KNOWN_APPS = frozenset({"vscode", "chrome", "notepad", "calculator", "paint", "explorer"})
@@ -183,9 +234,54 @@ DENIED_EXES = frozenset(
 )  # fmt: skip
 DENIED_NAMES = frozenset(
     {"windows powershell", "windows powershell ise", "command prompt", "terminal", "registry editor",
-     "task manager", "control panel", "settings", "windows terminal"}
+     "task manager", "control panel", "settings", "windows terminal", "run"}
 )  # fmt: skip
 _ORDER: dict[Verdict, int] = {"allow": 0, "confirm": 1, "deny": 2}
+
+
+# Kinds the host's tool runner performs. They act on no control of a window.
+TOOLS = frozenset(
+    {
+        "shell",
+        "write_file",
+        "make_folder",
+        "open_app",
+        "browse",
+        "system_info",
+        "compose_email",
+        "wait",
+        "list_folder",
+    }
+)
+
+
+# Apps that show what other people wrote: pages, mail, chat.
+PAGE_APPS = BROWSERS | {
+    "outlook.exe", "olk.exe", "thunderbird.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe",
+    "telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "signal.exe", "zoom.exe", "hxoutlook.exe",
+    "mailclient.exe", "notion.exe", "linkedin.exe", "messenger.exe", "skype.exe", "viber.exe", "line.exe",
+}  # fmt: skip
+
+
+def works_in_an_app(command: Command) -> bool:
+    """This step acts in a window or brings one up, so what is in front next is there because of the task."""
+    return command.kind not in TOOLS or command.kind in {"open_app", "compose_email"}
+
+
+def asks_after_a_page(command: Command, task: str) -> bool:
+    """After the agent has worked in one of ``PAGE_APPS``, a tool step may have been put in its head by the
+    page (INV-7). Opening a usual app, or a site the user named, cannot do what a page would want."""
+    if command.kind not in TOOLS or command.kind == "wait":
+        return False
+    path = str(command.args.get("path") or "")
+    if command.kind == "open_app" and str(command.args.get("app", "")).lower() in KNOWN_APPS:
+        return bool(path) and not (is_web_address(path) and site_named_by_user(path, task))
+    return True
+
+
+# A folder whose name ends ".{id}" is shown by Explorer as that Windows page (All Tasks, Control Panel),
+# although its path looks like an ordinary one.
+PAGE_FOLDER = re.compile(r"\.\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", re.IGNORECASE)
 
 
 def denied_app(app: str) -> bool:
@@ -266,7 +362,7 @@ def _go_button(element: Element) -> bool:
 def _safe_paths(line: str) -> bool:
     """For a command that creates or moves files: every path it names is something plain. A moved or renamed
     file must not become a script, a module, a profile or a startup item, so both ends are checked."""
-    words = line.split()
+    words = [w.strip("'\"") for w in re.findall(r"'[^']*'|\"[^\"]*\"|\S+", line)]
     if words[0].lower() == "git":  # git clone <url> [folder]: only the folder is a path
         words = ["clone", *words[3:]] if len(words) > 3 else ["clone"]
     if words[0].lower() in {"move-item", "rename-item"}:  # the first plain word is what gets moved
@@ -278,6 +374,8 @@ def _safe_paths(line: str) -> bool:
         if word.startswith("-") or word.lower() in {"file", "directory"}:
             continue
         parts = [x for x in re.split(r"[\\/]+", word) if x not in {"", "~"}]
+        if any(x != x.strip().rstrip(".") for x in parts):
+            return False  # Windows drops such a space or dot, so the name would not be the one judged
         if any(x.startswith(".") or x.lower() in _WATCHED_FOLDERS for x in parts):
             return False
         last = parts[-1] if parts else ""
@@ -316,11 +414,15 @@ _LISTING = re.compile(
 def taints(kind: str, args: dict[str, object]) -> bool:
     """True if the result of this command is text from outside that the planner will read (INV-7). A plain
     listing of the work folder and the few docker commands that print only names and progress do not count."""
+    if kind == "list_folder":  # the work folder's names, like a plain `dir` of it
+        return str(args.get("path") or "") not in {"", ".", "./", ".\\"}
     if kind in {"browse", "system_info"}:
         return True
     if kind == "shell":
         line = str(args.get("command", "")).strip()
         if _LISTING.fullmatch(line) and ".." not in line:
+            return False
+        if line.lower() == "get-date":
             return False
         if not DOCKER_QUIET.fullmatch(line):
             return True
@@ -342,6 +444,70 @@ def plain_relative(path: str) -> bool:
 class Review:
     command: Command
     reason: str
+
+
+def _given(value: str, task: str) -> bool:
+    """The user's own words contain this value whole: "$9" is not in "$95", nor "$9000"."""
+    return re.search(rf"(?<!\w){re.escape(value)}(?!\w|[.,]\d)", task, re.IGNORECASE) is not None
+
+
+def _named(name: str, task: str) -> bool:
+    """The user's own words contain this name as a whole word."""
+    return bool(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", task, re.IGNORECASE) is not None
+
+
+def is_web_address(path: str) -> bool:
+    return re.match(r"https?://", path, re.IGNORECASE) is not None
+
+
+def site_named_by_user(url: str, task: str) -> bool:
+    """The address the user typed, or only the home page of a site they named ("open youtube"). A home page
+    has no path or query, so opening it carries nothing out (INV-7)."""
+    if url in task.split():
+        return True
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+/?", url, re.IGNORECASE | re.ASCII):
+        return False
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    if any(host == home and _named(name, task) for name, home in SITES.items()):
+        return True
+    if _named(host, task):
+        return True
+    label, _, ending = host.partition(".")
+    if ending != "com" or len(label) <= 3:
+        return False
+    # "open youtube", "songs on spotify": the name is used as a place, not just any word of the task
+    verbs = "open|visit|launch|start|use|check|search|go to|on|in|at|using|via|from"
+    place = rf"\b(?:{verbs})\s+(?:my\s+)?{re.escape(label)}(?!\w)"
+    return re.search(place, task, re.IGNORECASE) is not None
+
+
+_MAKERS = frozenset({"microsoft", "google", "adobe", "windows", "visual", "nvidia", "apple", "amazon"})
+
+
+def _app_named(app: str, task: str) -> bool:
+    """The user named this app, whole ("open docker desktop") or by how its name starts ("open docker")."""
+    first = app.split()[0] if app.split() else ""
+    start = rf"\b(?:open|launch|start|use|in|on|using)\s+(?:my\s+|the\s+)?{re.escape(first)}(?!\w)"
+    short = len(first) > 3 and first not in _MAKERS  # "microsoft word" does not name "microsoft teams"
+    edge = r"\b(?:open|launch|start|use|in|using)\s+(?:microsoft\s+)?edge(?!\w)"  # not "the edge of"
+    if app == "microsoft edge" and re.search(edge, task, re.IGNORECASE):
+        return True
+    return _named(app, task) or (short and re.search(start, task, re.IGNORECASE) is not None)
+
+
+def _enter_only_searches(focused: Element | None, snapshot: UiaSnapshot, task: str, tainted: bool) -> bool:
+    """Enter in a browser's address bar or a search box, when all it can send is the user's own words."""
+    if focused is None or tainted or snapshot.window.process.lower() not in BROWSERS:
+        return False
+    value = (focused.value or "").strip()
+    if focused.type not in {"Edit", "ComboBox"} or len(value) < 2 or " \u2026 " in value:
+        return False
+    pages = [e.bounds for e in snapshot.elements if e.type == "Document"]
+    if pages and all(focused.bounds[3] <= top for _, top, _, _ in pages):
+        # The address bar, by its place wholly above the page: a page can call its own box anything.
+        site = value if is_web_address(value) else f"https://{value}"
+        return _given(value, task) or site_named_by_user(site, task)
+    return _SEARCH_BOX.match(focused.name) is not None and _given(value, task)
 
 
 def _irreversible(name: str) -> bool:
@@ -394,6 +560,20 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             if args.get("url"):
                 return f"Open this page in Chrome:\n{args['url']}"
             return f"Search the web in Chrome for:\n{args.get('query', '')}"
+        case "compose_email":
+            return (
+                f"Open a draft in {args.get('service', '')} for you to look at. It is not sent.\n"
+                f"To: {args.get('to', '')}\nSubject: {args.get('subject', '')}\n\n{args.get('body', '')}"
+            )
+        case "list_folder":
+            return f"List the files in {args.get('path') or 'the work folder'}"
+        case "wait":
+            return f"Wait {args.get('seconds', '')} seconds"
+        case "switch_window":
+            window = next((w for w in snapshot.windows if w.wid == command.target), None)
+            if window is None:
+                return "Switch to an unknown window"
+            return f"Switch to {window.process}" + (f" ({window.title!r})" if window.title else "")
         case _:
             pass
     if command.kind == "press":
@@ -408,15 +588,25 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             old = element.value
             return f"Replace {old!r} with {shown!r} in {name}"
         return f"Type {shown!r} into {name}"
-    verb = {"click": "Click", "double_click": "Double-click", "scroll": "Scroll"}.get(
-        command.kind, command.kind
-    )
+    if command.kind == "drag":
+        to = _element(snapshot, str(command.args.get("to", "")))
+        onto = "an unknown control" if to is None else f"{to.type} {to.name!r}"
+        return f"Drag {name} onto {onto}"
+    verb = {
+        "click": "Click",
+        "double_click": "Double-click",
+        "right_click": "Right-click",
+        "hover": "Point at",
+        "scroll": "Scroll",
+    }.get(command.kind, command.kind)
     return f"{verb} {name}"
 
 
 def _review_tool(command: Command, tainted: bool, task: str) -> Review:
     args = command.args
     read_first = "it has read files, a page or command output in this task, so it asks before doing anything"
+    if PAGE_FOLDER.search(f"{args.get('path') or ''} {args.get('command') or ''}"):
+        return _result(command, "deny", "R2", "a folder named like that turns into a Windows system page")
     match command.kind:
         case "system_info":
             if str(args.get("topic", "")) not in SYSTEM_TOPICS:
@@ -453,7 +643,11 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 and ".." not in line
                 and not reaches
                 and (
-                    not re.match(r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone", safe, re.IGNORECASE)
+                    not re.match(
+                        r"(?:New|Move|Rename)-Item|mkdir|md\b|git[ ]+clone",
+                        safe,
+                        re.IGNORECASE,
+                    )
                     or _safe_paths(safe)
                 )
             ):
@@ -487,17 +681,67 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(
                     command, "deny", "R2", "Windows' admin tools and stored passwords are off limits"
                 )
-            if tainted:
+            if tainted and not is_web_address(path):
                 return _result(command, "confirm", "R2", read_first)
-            if app not in KNOWN_APPS:
-                return _result(command, "confirm", "R2", f"{app!r} is not one of the usual apps")
-            if path and not plain_relative(path):
+            if app not in KNOWN_APPS and not _app_named(app, task):
+                return _result(command, "confirm", "R2", f"{app!r} is an app you did not name")
+            if _irreversible(app):  # "Uninstall X" is a Start menu entry too
+                return _result(command, "confirm", "R2", f"{app!r} may not be reversible")
+            if app == "chrome" and is_web_address(path):
+                if len(path) > 4000 or HIDING_CHARACTERS.search(path):
+                    return _result(command, "deny", "R2", "the address is too long or hides what it is")
+                if tainted:
+                    return _result(command, "confirm", "R2", read_first)
+                if site_named_by_user(path, task):
+                    return _result(command, "allow", "R1", "a site you named, in your own Chrome")
+                return _result(
+                    command, "confirm", "R2", "a web address you did not give, opened with your logins"
+                )
+            # The user's own folder, to look at. Not with a comma: Explorer reads it as another argument.
+            own = app == "explorer" and "," not in path and user_folder_path(path)
+            if path and not (plain_relative(path) or own):
                 return _result(command, "confirm", "R2", "this opens something outside the work folder")
             # Handing a FILE to another program can run it. Only a folder, in an app that shows folders, is
             # opened unasked; the host checks on disk that it really is a folder.
-            if path and (app not in {"vscode", "explorer"} or "." in re.split(r"[\\/]+", path)[-1]):
+            if path and (
+                app not in {"vscode", "explorer"} or "." in re.split(r"[\\/]+", path.rstrip("\\/"))[-1]
+            ):
                 return _result(command, "confirm", "R2", "opening a file in an app can run it")
             return _result(command, "allow", "R1", "opening an app")
+        case "list_folder":
+            path = str(args.get("path") or "")
+            if STORED_SECRETS.search(path):
+                return _result(command, "deny", "R2", "Updraft's own settings are not something it may read")
+            if tainted:
+                return _result(command, "confirm", "R0", read_first)
+            if path and not (plain_relative(path) or user_folder_path(path)):
+                return _result(command, "confirm", "R0", "this is outside your own folders")
+            return _result(command, "allow", "R0", "listing names in one folder")
+        case "wait":
+            seconds = args.get("seconds")
+            if not isinstance(seconds, int) or not 1 <= seconds <= MAX_WAIT_S:
+                return _result(command, "deny", "R2", f"a wait is 1 to {MAX_WAIT_S} seconds")
+            return _result(command, "allow", "R0", "waiting")
+        case "compose_email":
+            people = [x.strip() for x in str(args.get("to", "")).split(",")]
+            words = f"{args.get('subject', '')}\n{args.get('body', '')}"
+            if not all(EMAIL.fullmatch(x) for x in people):
+                return _result(command, "deny", "R2", "that is not an email address")
+            if args.get("service") not in MAIL_SERVICES:
+                return _result(command, "deny", "R2", "drafts open in gmail or outlook only")
+            if len(words) > MAX_EMAIL or HIDING_CHARACTERS.search(words):
+                return _result(command, "deny", "R2", "the email is too long or has hidden characters")
+            if STORED_SECRETS.search(words):
+                return _result(command, "deny", "R2", "the email names stored passwords or your API key")
+            if tainted:
+                return _result(command, "confirm", "R2", read_first)
+            given = {x.lower() for x in _GIVEN_EMAIL.findall(task)}
+            if any(x.lower() not in given for x in people):
+                return _result(command, "confirm", "R2", "this goes to an address you did not give")
+            for label, pattern in RISKY_VALUES:
+                if any(not _given(found.group(0), task) for found in pattern.finditer(words)):
+                    return _result(command, "confirm", "R2", f"the draft holds {label} that you did not give")
+            return _result(command, "allow", "R1", "a draft: nothing is sent")
         case _:
             url = str(args.get("url") or "")
             if not url and not str(args.get("query") or "").strip():
@@ -508,7 +752,7 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(command, "deny", "R2", "only http and https pages can be opened")
             if tainted:
                 return _result(command, "confirm", "R2", read_first)
-            if url and url not in task.split():
+            if url and not site_named_by_user(url, task):
                 return _result(command, "confirm", "R2", "a web address you did not give can carry data out")
             query = str(args.get("query") or "")
             private = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://\S+|\d{6,}", query)
@@ -517,14 +761,36 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
             return _result(command, "allow", "R0", "reading the web")
 
 
+def _in_memory_place(command: Command, snapshot: UiaSnapshot) -> bool:
+    if command.kind == "switch_window":
+        return any(w.wid == command.target and MEMORY_PLACE.search(w.title) for w in snapshot.windows)
+    element = _element(snapshot, command.target)
+    text = str(command.args.get("text", ""))
+    seen = [snapshot.window.title, text]
+    if element is not None:
+        seen.append(element.name)
+    if command.kind == "drag":
+        to = _element(snapshot, str(command.args.get("to", "")))
+        seen.append("" if to is None else to.name)
+    if command.kind == "type":
+        seen.append(f"{(element and element.value) or ''}{text}")  # a name typed in pieces
+    else:  # a "Save" beside a box that already names the file
+        seen += [e.value for e in snapshot.elements if e.type in {"Edit", "ComboBox"} and e.value]
+    return any(MEMORY_PLACE.search(words) for words in seen)
+
+
 def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool = False) -> Review:
     kind = command.kind
     if kind == "done":
         return _result(command, "allow", "R0", "no action")
-    if kind == "browse":
+    if kind in TOOLS:
         return _review_tool(command, tainted, task)
-    if kind in {"shell", "write_file", "make_folder", "open_app", "system_info"}:
-        return _review_tool(command, tainted, task)
+    if _in_memory_place(command, snapshot):
+        return _result(command, "deny", "R2", "Updraft's own folder and memory are only yours to change")
+    if kind == "switch_window":
+        if all(w.wid != command.target for w in snapshot.windows):
+            return _result(command, "deny", "R2", "that window is not in the current list")
+        return _result(command, "allow", "R0", "bringing a window to the front")
 
     if kind == "press":
         keys = str(command.args.get("keys", "")).lower().replace(" ", "")
@@ -540,6 +806,8 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
                 return _result(command, "confirm", "R2", "delete here can remove files or messages")
         if keys in {"enter", "space"} and focused is not None and _irreversible(focused.name):
             return _result(command, "confirm", "R2", f"{keys} would activate {focused.name!r}")
+        if keys == "enter" and _enter_only_searches(focused, snapshot, task, tainted):
+            return _result(command, "allow", "R1", "a search or address in the user's own words")
         if keys in {"enter", "space"} and (focused is None or focused.type not in {"Edit", "Document"}):
             return _result(command, "confirm", "R2", f"{keys} could press a button that was not identified")
         plain = snapshot.window.process.lower() in PLAIN_EDITORS and focused is not None
@@ -552,6 +820,12 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "deny", "R2", "typing into a terminal skips the review of commands")
         if keys in SAFE_KEYS:
             return _result(command, "allow", "R1", "ordinary editing or navigation key")
+        if keys in BROWSER_KEYS and snapshot.window.process.lower() in BROWSERS:
+            return _result(command, "allow", "R1", "moving around the browser")
+        if keys == "ctrl+c":
+            if focused is not None and TERMINAL_LIKE.search(focused.name):
+                return _result(command, "deny", "R2", "in a terminal this stops the running command")
+            return _result(command, "confirm", "R2", "copying replaces what is on the clipboard")
         if keys in CONFIRM_KEYS:
             return _result(command, "confirm", "R2", f"{keys} can save or send")
         return _result(command, "deny", "R2", f"the key combination {keys!r} is not on the allowed list")
@@ -562,8 +836,23 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
     if not element.enabled:
         return _result(command, "deny", "R2", f"{element.name!r} is disabled")
 
+    if kind == "drag":  # always asks: what a drop does depends on the app, not on what either end is called
+        to = _element(snapshot, str(command.args.get("to", "")))
+        if to is None or not to.enabled or to.eid == element.eid:
+            return _result(command, "deny", "R2", "there is no other enabled control to drop it on")
+        if TERMINAL_LIKE.search(element.name) or TERMINAL_LIKE.search(to.name):
+            return _result(command, "deny", "R2", "dragging in or into a terminal can paste a command")
+        return _result(command, "confirm", "R2", "a drop can move, copy, attach or delete things")
     if kind == "scroll":
         return _result(command, "allow", "R0", "scrolling")
+    if kind == "hover":
+        return _result(command, "allow", "R0", "pointing at a control")
+    if kind == "right_click":
+        if TERMINAL_LIKE.search(element.name):
+            return _result(command, "deny", "R2", "a right click in a terminal can paste a command")
+        if HIDING_CHARACTERS.search(element.name) or RUNNABLE.search(element.name.strip()):
+            return _result(command, "confirm", "R2", "the menu of a program can run it")
+        return _result(command, "allow", "R0", "opening the menu of a control")
 
     if kind in {"click", "double_click"}:
         if element.type not in {"Edit", "Document"}:  # a double click there only selects a word
@@ -578,8 +867,18 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
             return _result(command, "confirm", "R2", f"{element.name!r} would run code")
         if process == "explorer.exe" and _go_button(element):
             return _result(command, "confirm", "R2", f"{element.name!r} can start a program")
-        if _irreversible(element.name):
+        # A long row of a list is a preview of a message or a file, not the label of what a click does.
+        # One that starts with such a word ("Transfer $500 to...") is a label however long it is.
+        row = element.type in {"ListItem", "TreeItem"} and len(element.name) > MAX_ROW_LABEL
+        preview = row and IRREVERSIBLE.match(re.sub(r"^\s*\w+ly\s+", "", element.name).strip()) is None
+        if _irreversible(element.name) and not preview:
             return _result(command, "confirm", "R2", f"{element.name!r} may not be reversible")
+        if element.type == "MenuItem" and (
+            MENU_RISK.match(element.name) or (process == "explorer.exe" and _MENU_OPEN.match(element.name))
+        ):
+            return _result(
+                command, "confirm", "R2", f"the menu item {element.name!r} can run or change things"
+            )
         if not element.name.strip() and element.type in {"Button", "MenuItem", "Hyperlink"}:
             return _result(command, "confirm", "R2", "an unlabelled control: its effect is unknown")
         return _result(command, "allow", "R1", "ordinary click")
@@ -603,7 +902,7 @@ def review(command: Command, snapshot: UiaSnapshot, task: str, *, tainted: bool 
         strict = tainted and not in_notepad_text
         for label, pattern in RISKY_VALUES:
             for match in pattern.finditer(text):
-                if strict or match.group(0).lower() not in task.lower():
+                if strict or not _given(match.group(0), task):
                     reason = f"this would type {label} " + (
                         "after reading outside text" if strict else "that you did not give"
                     )

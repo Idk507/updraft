@@ -68,6 +68,8 @@ def test_inv8_after_opening_an_app_only_its_own_allowed_window_is_taken() -> Non
     assert not is_opened_window(other, "notepad", 1, anything)  # not up yet
     assert not is_opened_window(other, "calculator", 1, anything)  # nothing changed
     assert is_opened_window(other, "calculator", 2, anything)
+    docker = TargetWindow(1, 10, "Docker", "Docker Desktop.exe")
+    assert is_opened_window(docker, "docker desktop", 1, anything)  # it was already in front
     assert not is_opened_window(settings, "settings", 1, anything)  # denylisted
 
 
@@ -104,7 +106,7 @@ def desk(monkeypatch: pytest.MonkeyPatch) -> FakeDesktop:
     monkeypatch.setattr(allowlist, "process_name", lambda pid: NAMES.get(pid, ""))
     monkeypatch.setattr(allowlist, "_core_windows", fake.cores_of)
     monkeypatch.setattr(allowlist, "_foreground_hwnd", lambda: fake.front)
-    monkeypatch.setattr(allowlist, "_window_title", lambda hwnd: "Title")
+    monkeypatch.setattr(allowlist, "window_title", lambda hwnd: "Title")
     return fake
 
 
@@ -267,4 +269,5 @@ def test_the_taskbar_tray_and_desktop_do_not_replace_the_target_app(
 def test_a_folder_window_or_another_app_still_becomes_the_target(
     monkeypatch: pytest.MonkeyPatch, window_class: str, process: str
 ) -> None:
+    monkeypatch.setattr(allowlist, "_locations", lambda hwnd: ["C:\\Windows"])  # an ordinary folder
     assert _track(monkeypatch, window_class, process) == process

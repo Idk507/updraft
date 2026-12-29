@@ -23,6 +23,7 @@ class SessionStart(_Body):
 class TextInput(_Body):
     type_name: ClassVar[str] = "text.input"
     text: str
+    follow_up: bool = False  # typed into the running task: it adds to it, and what was read still counts
     source: Literal["typed", "voice"] = "typed"  # spoken tasks get stricter rules and can never resume
 
 
@@ -60,6 +61,15 @@ class Element(BaseModel):
     focused: bool = False
 
 
+class OpenWindow(BaseModel):
+    """Another window the agent may switch to. The title is screen text: data, never an instruction."""
+
+    wid: str  # "w1", new at every look
+    hwnd: int
+    process: str
+    title: str = ""  # only when one app has several windows, to tell them apart
+
+
 class UiaSnapshot(_Body):
     type_name: ClassVar[str] = "uia.snapshot"
     id: str = ""  # the host's name for this look at the screen; commands planned from it repeat it
@@ -67,12 +77,15 @@ class UiaSnapshot(_Body):
     elements: list[Element]
     # Steps the host sent that may or may not have happened, in words. Names in them are untrusted data.
     unsure: list[str] = Field(default_factory=list)
+    windows: list[OpenWindow] = Field(default_factory=list)  # the other open windows, front to back
 
 
 Verdict = Literal["allow", "confirm", "deny"]
 CommandKind = Literal[
     "click", "double_click", "type", "press", "scroll", "done",
     "shell", "write_file", "make_folder", "open_app", "browse", "system_info",
+    "right_click", "hover", "switch_window", "wait", "compose_email", "list_folder",
+    "drag",
 ]  # fmt: skip
 
 
@@ -80,7 +93,10 @@ class Command(BaseModel):
     cid: str
     kind: CommandKind
     args: dict[str, Any] = Field(default_factory=dict)
-    target: str | None = None  # an Element.eid from the latest snapshot
+    target: str | None = (
+        None  # an Element.eid, or for switch_window an OpenWindow.wid, of the latest snapshot
+    )
+    # For drag, ``target`` is what is dragged and args["to"] the eid it is dropped on.
     observation: str = ""  # id of the uia.snapshot it was planned from; set by the engine, never the model
     reversibility: Literal["R0", "R1", "R2"] = "R2"
     origin_tags: list[str] = Field(default_factory=list)
@@ -125,12 +141,14 @@ class Say(_Body):
     type_name: ClassVar[str] = "say"
     text: str
     speak: bool = False
+    own: bool = False  # the engine wrote it itself (a routine, a memory reply), not the model
 
 
 class State(_Body):
     type_name: ClassVar[str] = "state"
     state: Literal["Idle", "Listening", "Planning", "Acting", "Verifying", "Paused", "Confirming", "Done"]
     task: str | None = None
+    failed: bool = False  # with Done: the engine gave the task up
 
 
 class ErrorMsg(_Body):

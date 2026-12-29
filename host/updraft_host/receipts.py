@@ -14,7 +14,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from updraft_protocol import Command, UiaSnapshot, rules
+from updraft_protocol import Command, Element, UiaSnapshot, rules
 
 from updraft_host.tools import redact
 
@@ -83,9 +83,24 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words("write file", _name(path))
         case "make_folder":
             return _words("create folder", _name(path))
+        case "open_app" if rules.is_web_address(path):
+            try:
+                site = urlsplit(path).hostname or ""
+            except ValueError:
+                site = ""
+            return _words("open", _name(site), "in Chrome")
         case "open_app":
             opened = _words("open app", _name(str(args.get("app", ""))))
             return _words(opened, "with", _name(path)) if path else opened
+        case "compose_email":
+            return _words("open an email draft in", _name(str(args.get("service", ""))))
+        case "list_folder":
+            return _words("list folder", _name(path))
+        case "wait":
+            return "wait"
+        case "switch_window":
+            window = next((w for w in snapshot.windows if w.wid == command.target), None)
+            return _words("switch to", _name(window.process) if window else "another window")
         case "browse":
             url = str(args.get("url") or "")
             if not url:
@@ -100,20 +115,34 @@ def describe(command: Command, snapshot: UiaSnapshot) -> str:
             return _words("check the laptop's", topic if topic in rules.SYSTEM_TOPICS else "state")
         case "press":
             keys = str(args.get("keys", "")).lower().replace(" ", "")
-            known = keys in rules.SAFE_KEYS or keys in rules.CONFIRM_KEYS
+            known = keys in rules.SAFE_KEYS or keys in rules.CONFIRM_KEYS | rules.BROWSER_KEYS
             return f"press {keys}" if known else "press a key combination"
         case _:
             pass
-    verb = {"click": "click", "double_click": "double-click", "type": "type into", "scroll": "scroll"}.get(
-        command.kind, "act on"
-    )
+    verb = {
+        "click": "click",
+        "double_click": "double-click",
+        "right_click": "right-click",
+        "hover": "point at",
+        "type": "type into",
+        "scroll": "scroll",
+        "drag": "drag",
+    }.get(command.kind, "act on")
     element = next((e for e in snapshot.elements if e.eid == command.target), None)
     if element is None:
         return f"{verb} an unknown control"
+    if command.kind == "drag":
+        to = next((e for e in snapshot.elements if e.eid == command.args.get("to")), None)
+        onto = _label(to) if to is not None else "an unknown control"
+        return _words("drag", _label(element), "onto", onto)
+    return _words(verb, _label(element))
+
+
+def _label(element: Element) -> str:
     # Some text boxes are named after what is in them.
     label = "" if element.value and element.name == element.value else _name(element.name)
     kind = element.type if element.type.isalpha() else "control"
-    return _words(verb, kind, label)
+    return _words(kind, label)
 
 
 def _close_fence(text: str) -> str:
@@ -139,6 +168,8 @@ class Receipt:
     what: str
     outcome: Outcome | None = None  # None: still waiting for the card, the user's hands or the result
     dispatched: bool = False
+    dragged: tuple[str, str] | None = None  # type and name of what a drag picks up, if it has a name
+    nowhere: bool = False  # a drag onto a control that was not on the screen
 
 
 @dataclass
@@ -148,7 +179,13 @@ class Receipts:
     items: list[Receipt] = field(default_factory=list)
 
     def add(self, command: Command, snapshot: UiaSnapshot) -> None:
-        self.items.append(Receipt(command.cid, describe(command, snapshot)))
+        receipt = Receipt(command.cid, describe(command, snapshot))
+        if command.kind == "drag":
+            source = next((e for e in snapshot.elements if e.eid == command.target), None)
+            if source is not None and source.name.strip():  # ids are numbered afresh with every look
+                receipt.dragged = (source.type, source.name)
+            receipt.nowhere = all(e.eid != command.args.get("to") for e in snapshot.elements)
+        self.items.append(receipt)
 
     def _open(self, cid: str) -> Receipt | None:
         # Command ids start again after "continue", so the newest unsettled one is meant.
@@ -172,7 +209,14 @@ class Receipts:
 
     @property
     def troubled(self) -> bool:
-        return any(r.outcome is not Outcome.DONE for r in self.items)
+        moved: set[tuple[str, str]] = set()
+        for r in self.items:
+            if r.outcome is Outcome.DONE:
+                if r.dragged:
+                    moved.add(r.dragged)
+            elif not (r.outcome is Outcome.REFUSED and r.nowhere and r.dragged in moved):
+                return True  # a refused drag to nowhere, after the same thing was dropped, changes nothing
+        return False
 
     @property
     def worth_showing(self) -> bool:
@@ -200,14 +244,15 @@ class Receipts:
             lines.append(f"- {steps} more steps not listed{note}")
         return lines
 
-    def answer(self, model_text: str) -> str:
-        """The Markdown the user sees: any trouble first, the model's words, then the host's own record."""
+    def answer(self, model_text: str, *, own: bool = False) -> str:
+        """The Markdown the user sees: any trouble first, the model's words, then the host's own record.
+        ``own``: the engine wrote the text itself, so it is no claim that needs the "nothing ran" note."""
         parts = [TROUBLE] if self.troubled else []
         if model_text.strip():
             said = _OWN_HEADING.sub("The model's own list, not checked:", model_text.strip())
             parts.append(_close_fence(said))
         ran = any(r.dispatched for r in self.items)
-        if not ran and (self.items or _CLAIM.search(model_text)):
+        if not own and not ran and (self.items or _CLAIM.search(model_text)):
             parts.append(NOTHING_RAN)
         if self.items:
             parts.append(HEADING + "\n\n" + "\n".join(self._lines()))

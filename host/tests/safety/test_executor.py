@@ -1,5 +1,6 @@
 """The executor sends nothing unless the gate AND the allowlisted-target check pass, per event."""
 
+import contextlib
 from collections.abc import Sequence
 from typing import Any
 
@@ -340,11 +341,11 @@ def _key_downs(batch: list[si.INPUT]) -> list[int]:
     return [e.ki.wVk for e in batch if e.type == 1 and not e.ki.dwFlags & si.KEY_UP]
 
 
-@pytest.mark.parametrize(("kind", "keys"), [("Edit", [0x23]), ("Document", [0x11, 0x23])])
-def test_typing_without_clear_goes_after_the_text_that_is_there(kind: str, keys: list[int]) -> None:
+@pytest.mark.parametrize("kind", ["Edit", "Document"])
+def test_typing_without_clear_goes_after_the_text_that_is_there(kind: str) -> None:
     w = World()
     w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
-    assert _key_downs(w.sent[2]) == keys  # after the move and the click, before the first character
+    assert _key_downs(w.sent[2]) == [0x11, 0x23]  # ctrl+end, after the click and before the first character
     assert len(w.sent) == 5
     assert all(e.ki.dwExtraInfo == 0x55504452 for batch in w.sent[2:] for e in batch)
 
@@ -388,3 +389,148 @@ def test_typing_never_presses_end_in_a_list_or_spinner(kind: str) -> None:
     w = World()
     w.executor().run(cmd("type", text="hi"), FILLED.model_copy(update={"type": kind}))
     assert len(w.sent) == 4  # move, click, "h", "i"
+
+
+def test_a_right_click_uses_the_right_button_and_a_hover_none() -> None:
+    w = World()
+    w.executor().run(cmd("right_click"), EDIT)
+    flags = [e.mi.dwFlags for batch in w.sent for e in batch]
+    assert sum(bool(f & si.RIGHTDOWN) for f in flags) == 1 == sum(bool(f & si.RIGHTUP) for f in flags)
+    assert buttons(w) == 0
+    w = World()
+    w.executor().run(cmd("hover"), EDIT)
+    assert w.sent and all(not e.mi.dwFlags & (si.LEFTDOWN | si.RIGHTDOWN) for b in w.sent for e in b)
+
+
+BIN = Element(eid="e2", type="ListItem", name="Done", bounds=(300, 200, 400, 240))
+DRAG_END = (350, 220)
+
+
+def drag(world: World, **extra: Any) -> None:
+    world.follow = True
+    hands = world.executor()
+    hands.run(cmd("drag", "confirm", to="e2"), EDIT, approved=True, drop=extra.get("drop", BIN))
+
+
+def flagged(world: World, flag: int) -> list[int]:
+    """The indices of the SendInput calls that carry ``flag``."""
+    return [i for i, batch in enumerate(world.sent) for e in batch if e.type == 0 and e.mi.dwFlags & flag]
+
+
+def escapes(world: World) -> int:
+    return sum(_key_downs(batch).count(0x1B) for batch in world.sent)
+
+
+def test_a_drag_presses_on_the_source_moves_and_releases_on_the_destination() -> None:
+    w = World()
+    drag(w)
+    (down,), (up,) = flagged(w, si.LEFTDOWN), flagged(w, si.LEFTUP)
+    assert up - down > 2 and up == len(w.sent) - 1  # the pointer travels with the button held
+    assert w.cursor == DRAG_END and escapes(w) == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "keys"), [({"paused": True}, 0), ({"may_act": False}, 0), ({"under": 999}, 1)]
+)
+def test_inv2_a_drag_cut_off_releases_the_button_and_sends_no_key_after_a_pause(
+    change: dict[str, Any], keys: int
+) -> None:
+    w = World()
+
+    def stop(n: int) -> None:
+        if n == 4:  # the button is down and the pointer is on its way
+            for name, value in change.items():
+                setattr(w, name, value)
+
+    w.after_send = stop
+    with pytest.raises(DispatchRefused):
+        drag(w)
+    assert len(flagged(w, si.LEFTDOWN)) == 1 == len(flagged(w, si.LEFTUP))
+    assert flagged(w, si.LEFTUP) == [len(w.sent) - 1]  # nothing after the release
+    assert escapes(w) == keys  # cancelled first, unless a pause forbids any more input
+    assert w.sent[-1][0].mi.dwFlags == si.LEFTUP  # released where the pointer is, without moving it
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, KeyboardInterrupt])
+def test_the_button_is_released_after_any_exception(error: type[BaseException]) -> None:
+    w = World()
+
+    def fail(n: int) -> None:
+        if n == 4:
+            raise error("boom")
+
+    w.after_send = fail
+    with pytest.raises(error):
+        drag(w)
+    assert flagged(w, si.LEFTUP) == [len(w.sent) - 1]
+
+
+def test_the_button_is_released_if_pressing_it_failed_half_way() -> None:
+    w = World()
+
+    def fail(n: int) -> None:
+        if n == 2:  # move, then move and button-down
+            raise OSError("partly injected")
+
+    w.after_send = fail
+    with pytest.raises(OSError):
+        drag(w)
+    assert flagged(w, si.LEFTUP) == [len(w.sent) - 1]
+
+
+def test_no_escape_goes_to_another_app_but_the_button_is_still_released() -> None:
+    w = World()
+
+    def stolen(n: int) -> None:
+        if n == 4:
+            w.paused, w.foreground = True, 999
+
+    w.after_send = stolen
+    with pytest.raises(DispatchRefused):
+        drag(w)
+    assert escapes(w) == 0 and flagged(w, si.LEFTUP) == [len(w.sent) - 1]
+
+
+@pytest.mark.parametrize("owner", [999, None, 1])
+def test_inv5_a_drag_to_another_window_never_presses_the_button(owner: int | None) -> None:
+    w = World()
+    w.executor()
+    original = DispatchGate.check
+
+    def check(self: DispatchGate, kind: Any, point: tuple[int, int] | None = None) -> None:
+        if point == DRAG_END:
+            w.under = owner
+        original(self, kind, point)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(DispatchGate, "check", check)
+        with pytest.raises(DispatchRefused):
+            drag(w)
+    assert w.sent == []
+
+
+def test_a_drag_needs_a_destination() -> None:
+    w = World()
+    with pytest.raises(Precondition):
+        drag(w, drop=None)
+    assert w.sent == []
+
+
+@pytest.mark.parametrize("pause_at", [0.05, 0.15, 0.25, 0.35])
+@pytest.mark.parametrize("end", [BIN, EDIT.model_copy(update={"eid": "e2", "bounds": (2, 2, 100, 40)})])
+def test_inv1_a_pause_during_a_drag_releases_the_button_within_100ms(end: Element, pause_at: float) -> None:
+    w = World()
+    w.follow, now, released = True, [0.0], []
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        if flagged(w, si.LEFTDOWN) and now[0] >= pause_at:
+            w.paused = True
+
+    hands = w.executor()
+    hands.sleep, hands.glide_ms = sleep, 250
+    w.after_send = lambda n: released.append(now[0]) if flagged(w, si.LEFTUP) else None
+    with contextlib.suppress(DispatchRefused):
+        hands.run(cmd("drag", "confirm", to="e2"), EDIT, approved=True, drop=end)
+    if w.paused:
+        assert released and released[0] - pause_at <= 0.1

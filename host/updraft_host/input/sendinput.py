@@ -17,6 +17,7 @@ from updraft_host.input.tag import AGENT_TAG
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 MOVE, LEFTDOWN, LEFTUP, WHEEL, VIRTUALDESK, ABSOLUTE = 0x0001, 0x0002, 0x0004, 0x0800, 0x4000, 0x8000
+RIGHTDOWN, RIGHTUP = 0x0008, 0x0010
 KEY_EXTENDED, KEY_UP, KEY_UNICODE = 0x0001, 0x0002, 0x0004
 WHEEL_DELTA = 120
 
@@ -76,6 +77,13 @@ def mouse(flags: int, x: int, y: int, desktop: tuple[int, int, int, int], data: 
     ax, ay = _absolute(x, y, desktop)
     event = INPUT(type=INPUT_MOUSE)
     event.mi = MOUSEINPUT(ax, ay, data & 0xFFFFFFFF, flags | MOVE | ABSOLUTE | VIRTUALDESK, 0, AGENT_TAG)
+    return event
+
+
+def release(flags: int) -> INPUT:
+    """A button-up where the pointer is now, without moving it."""
+    event = INPUT(type=INPUT_MOUSE)
+    event.mi = MOUSEINPUT(0, 0, 0, flags, 0, AGENT_TAG)
     return event
 
 

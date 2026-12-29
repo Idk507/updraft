@@ -10,22 +10,27 @@ import os
 import subprocess
 import threading
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtGui import QDesktopServices, QFont, QShowEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QRadioButton,
+    QStackedWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from updraft_host import keys, launch, preferences
 from updraft_host.ui import style, theme
+from updraft_host.ui.memory_page import MemoryPage
 
 KEY_PAGE = "https://build.nvidia.com/settings/api-keys"
 
@@ -59,7 +64,9 @@ def check_with_nvidia(key: str) -> str:
 class SettingsDialog(QDialog):
     _checked = Signal(int, str)  # which check, what it found
 
-    def __init__(self, *, hotkey: str = "", checker: Checker = check_with_nvidia) -> None:
+    def __init__(
+        self, *, hotkey: str = "", checker: Checker = check_with_nvidia, folder: Path | None = None
+    ) -> None:
         super().__init__()
         self._checker = checker
         self._check_number = 0
@@ -71,8 +78,33 @@ class SettingsDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self.setMinimumWidth(460)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(8)
+
+        tabs = QHBoxLayout()
+        tabs.setSpacing(4)
+        self.general_tab = theme.PillButton("General", kind=theme.Kind.TAB)
+        self.memory_tab = theme.PillButton("Memory", kind=theme.Kind.TAB)
+        for index, tab in enumerate((self.general_tab, self.memory_tab)):
+            tab.setCheckable(True)
+            tab.setAutoExclusive(True)
+            tab.setAutoDefault(False)
+            tab.clicked.connect(lambda _checked=False, i=index: self.pages.setCurrentIndex(i))
+            tabs.addWidget(tab)
+        self.general_tab.setChecked(True)
+        tabs.addStretch(1)
+        outer.addLayout(tabs)
+        outer.addSpacing(8)
+
+        self.pages: QStackedWidget = QStackedWidget()
+        outer.addWidget(self.pages)
+        general = QWidget()
+        self.pages.addWidget(general)
+        self.memory = MemoryPage(folder)  # reads nothing until its tab is shown
+        self.pages.addWidget(self.memory)
+        layout = QVBoxLayout(general)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
         layout.addWidget(self._heading("NVIDIA API key"))
@@ -131,11 +163,16 @@ class SettingsDialog(QDialog):
         layout.addSpacing(4)
         layout.addWidget(self.watch)
         layout.addWidget(self._note("It tells you the next step and touches nothing.", indent=True))
+        layout.addSpacing(8)
+        self.read_aloud = QCheckBox("Read answers aloud")
+        self.read_aloud.setChecked(self._before.read_aloud)
+        layout.addWidget(self.read_aloud)
         if hotkey:
             layout.addSpacing(8)
             layout.addWidget(self._note(f"Hold {hotkey} to talk to Updraft. Tap it to type."))
+        layout.addStretch(1)
 
-        layout.addSpacing(14)
+        outer.addSpacing(14)
         bottom = QHBoxLayout()
         bottom.setSpacing(4)
         bottom.addStretch(1)
@@ -147,7 +184,7 @@ class SettingsDialog(QDialog):
         self.save.setDefault(True)
         self.save.clicked.connect(self._save)
         bottom.addWidget(self.save)
-        layout.addLayout(bottom)
+        outer.addLayout(bottom)
 
         self._checked.connect(self._show_check)
         self._restyle()
@@ -177,7 +214,7 @@ class SettingsDialog(QDialog):
             + f"""
 QDialog {{ background: {t.surface.name()}; }}
 QFrame#rule {{ background: {t.border.name()}; }}
-QRadioButton {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 14px; }}
+QRadioButton, QCheckBox {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 14px; }}
 """
         )
         if self.styleSheet() != sheet:
@@ -207,6 +244,19 @@ QRadioButton {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 1
         self.result_line.setText(text)
         self.result_line.setVisible(bool(text))
         self.adjustSize()
+        self._fit()
+
+    def _fit(self) -> None:
+        """Qt caps a first size at two thirds of the screen, which clips wrapped text on a small one."""
+        layout = self.layout()
+        assert layout is not None
+        needed = layout.totalHeightForWidth(self.width())
+        if needed > self.height():
+            self.resize(self.width(), needed)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._fit()
 
     def _edited(self) -> None:
         self._check_number += 1  # an answer about the previous text no longer applies
@@ -250,14 +300,17 @@ QRadioButton {{ color: {t.text.name()}; spacing: 8px; padding: 3px; font-size: 1
             self._say("Paste your API key first.")
             self.field.setFocus()
             return
-        chosen = preferences.Preferences(mode="drive" if self.drive.isChecked() else "watch")
+        chosen = preferences.Preferences(
+            mode="drive" if self.drive.isChecked() else "watch", read_aloud=self.read_aloud.isChecked()
+        )
         try:
             if typed:
                 keys.save(typed)
                 self.changed = True
             if chosen != self._before:
                 preferences.save(chosen)
-                self.changed = True
+                if chosen.mode != self._before.mode:  # read_aloud is read each time: no restart
+                    self.changed = True
         except (keys.KeyStoreError, OSError) as exc:
             self._say(str(exc) if isinstance(exc, keys.KeyStoreError) else "I could not save the settings.")
             return

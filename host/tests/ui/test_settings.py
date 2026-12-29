@@ -166,3 +166,13 @@ def test_something_that_is_not_a_key_is_not_sent_anywhere(make: Any) -> None:
     dialog.field.setText("not a key")
     dialog.test.click()
     assert "does not look like" in dialog.result_line.text()
+
+
+def test_read_answers_aloud_is_off_until_chosen_and_needs_no_restart(make: Any, saved: list[str]) -> None:
+    saved.append(PLACEHOLDER)
+    dialog = make()
+    assert dialog.read_aloud.text() == "Read answers aloud" and not dialog.read_aloud.isChecked()
+    dialog.read_aloud.setChecked(True)
+    dialog.save.click()
+    assert preferences.load().read_aloud and preferences.load().mode == "drive" and not dialog.changed
+    assert make().read_aloud.isChecked()

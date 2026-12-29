@@ -1,7 +1,11 @@
-"""A Chrome window of Updraft's own, read through the DevTools protocol (ADR 0008).
+"""Two ways to use Chrome.
 
-It uses a separate profile folder under ``~/.updraft``, so it has none of the user's logins, cookies, history
-or saved passwords. The user's normal Chrome is never touched or read.
+``browse`` and ``search`` read pages in a Chrome window of Updraft's own through the DevTools protocol (ADR
+0008). It uses a separate profile folder under ``~/.updraft``, so it has none of the user's logins, cookies,
+history or saved passwords.
+
+``open_own`` opens a page in the user's own Chrome, with their logins (ADR 0016). Nothing is read from it
+here: it is then worked like any other app, control by control, through the gate.
 """
 
 from __future__ import annotations
@@ -116,9 +120,22 @@ def _new_tab(port: int, url: str) -> dict[str, Any]:
     return tab
 
 
-def open_window(url: str = "") -> None:
-    port = _ensure(lambda: None)
-    _new_tab(port, url or "about:blank")
+def open_own(url: str = "") -> None:
+    """A new tab (or a window, without a page) in the user's own Chrome."""
+    argv = [_chrome_exe()]
+    if profile := os.environ.get("UPDRAFT_CHROME_PROFILE"):  # tests use a throwaway one, never the user's
+        argv += [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check"]
+    # "--" ends the options, so an address can never be read as one
+    subprocess.Popen([*argv, "--", url] if url else argv)  # noqa: S603 - argv list, no shell
+
+
+def compose_address(service: str, to: str, subject: str, body: str) -> str:
+    """The page where Gmail or Outlook shows a filled-in draft. Opening it sends nothing."""
+    if service == "gmail":
+        page, fields = "https://mail.google.com/mail/", {"view": "cm", "fs": "1", "to": to, "su": subject}
+    else:
+        page, fields = "https://outlook.live.com/mail/0/deeplink/compose", {"to": to, "subject": subject}
+    return f"{page}?{urllib.parse.urlencode({**fields, 'body': body}, quote_via=urllib.parse.quote)}"
 
 
 def _evaluate(socket: Connection, number: int, check: Callable[[], None]) -> Any:

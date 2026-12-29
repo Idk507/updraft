@@ -65,14 +65,14 @@ target too.
 
 Known holes after that:
 
-- Control Panel is a window of `explorer.exe` and is not told apart from a folder without opening it.
+- Control Panel inside Explorer is refused (asked of Explorer itself); a folder window that does not answer is refused too.
 - In Explorer a full path to a program without its ending, outside the Windows folder, looks like a folder. A box
   not named "Address" or "Search", and clicking an address suggestion, are not checked.
 - Run controls are found by English names; a play icon labelled otherwise is clicked.
 - A terminal not named on the never-act list still passes, and so does any window titled "Updraft Fixture" from
   Python.
 - A Start-menu entry that names no target (a Store app) or points at a script is opened after its card.
-- `.py` files are still written without a card: ordinary coding tasks create them.
+- Writing or renaming to `.py` asks. Running code in ordinary coding tasks asks as before.
 
 What S3 binds: a command on a control runs only from the latest snapshot, once, and only if the window (handle and
 process, no other window of that app in front, not newly disabled by a dialog) and the control (type, name,

@@ -41,10 +41,10 @@ fixtures in `fixtures/`; round-trip tests in `shared/tests/`.
 | `actions` | Planner lines ready | `batch_id`, `commands[]` {cid, kind, args, target?, precondition?, reversibility (`R0`/`R1`/`R2`), origin_tags[], verdict} |
 | `confirm.request` | Gate says confirm | `ref` (cid), `summary`, `details`, `countdown_s` (default 5) |
 | `draw` | Overlay annotation | `shapes[]` {kind (cursor/circle/arrow/rect/label/score), coords, text?, ttl_ms}, `teach?` |
-| `say` | Spoken or shown reply | `text`, `speak` (bool) |
+| `say` | Spoken or shown reply | `text`, `speak` (bool), `own` (bool, default false: the engine's own words, not a model answer) |
 | `uia.query` | Engine needs detail | `selector` or `eid`, `depth` |
 | `watch.register` | Trigger-gate condition | `wid`, `predicate` {kind (uia_event/pixel_change/window_title), args}, `timeout_ms` |
-| `state` | Session state changes | `state` (Idle/Listening/Planning/Acting/Verifying/Paused/Confirming/Done), `task?` |
+| `state` | Session state changes | `state` (Idle/Listening/Planning/Acting/Verifying/Paused/Confirming/Done), `task?`, `failed?` (with Done: the engine gave the task up) |
 | `usage` | Periodically | `tokens_in`, `tokens_out`, `cost_estimate`, `budget_used_pct` |
 | `error` | Recoverable or fatal error | `code`, `message`, `fatal` |
 
@@ -108,3 +108,32 @@ Additive within v1.
   again. The strings hold control names, which are untrusted data (INV-7), and never typed text.
 - `action.result.error` starts with `unfinished: ` when a step was cut off after it started (time, output or
   disk limit). The status stays `precondition_failed`.
+
+## Additions for working across the laptop (2026-12-25, ADR 0016)
+
+Additive within v1.
+
+- `uia.snapshot` gains `windows` (list, default empty): the other open windows the agent may switch to, each
+  `{wid, hwnd, process, title}`. `title` is filled only when one app has several windows. Untrusted data (INV-7).
+- `actions.commands[].kind` gains:
+  - `switch_window` (target: a `wid` of the latest snapshot): bring that window to the front and work in it.
+  - `right_click` and `hover` (target: an element), bound to the snapshot like `click`.
+  - `wait {seconds}` (1 to 10).
+  - `list_folder {path, match}`: the newest 60 names in one folder, with sizes and dates. Marks the task as having
+    read outside text.
+  - `compose_email {service: gmail | outlook, to, subject, body}`: opens a filled-in draft page in the user's own
+    Chrome. It never sends.
+- `open_app` with `app: chrome` takes an http(s) address as `path` and opens it in the user's own Chrome.
+- `press` accepts `escape`, `ctrl+tab`, `ctrl+shift+tab`, and in a browser `ctrl+t`, `ctrl+l`, `ctrl+f`.
+
+## Additions for drag and drop (2026-12-28)
+
+Additive within v1.
+
+- `actions.commands[].kind` `drag {to}`: `target` is the element dragged, `args.to` the element it is dropped on, both
+  from the snapshot named by `observation`. The host re-checks both ends at dispatch. Verdict is always `confirm`, or
+  `deny` (an end missing or disabled, both the same, or a terminal or Updraft's own folder at either end).
+- The host never leaves the button down: a drag that is cut off is released, also while paused. One cut off for a
+  reason other than a pause is first cancelled with Esc (only if the target app is in front). After a pause no key
+  is sent, so the item drops where the pointer is.
+

@@ -19,6 +19,7 @@ from updraft_host.input.allowlist import TargetWindow
 from updraft_host.input.approval import Approval
 from updraft_host.input.gate import DispatchRefused
 from updraft_host.journal import Unsure
+from updraft_host.readout import Readout
 from updraft_host.receipts import Receipts
 from updraft_host.uia.live import LiveUia, ScreenChanged
 
@@ -101,16 +102,23 @@ class Host:
         self.desktop, self.later = desktop, later
         self.audit = AuditLog(directory)
         self.drive, self.running, self.starting, self.spoken, self.tainted = True, True, False, False, False
+        self.acted, self.paged, self.apps = False, False, ()
+        self.saw_page = False
+        self.paused_at, self.follow_up = -9.0, False
         self.run_id, self.task, self.last_say = 1, "fill in the form and save", ""
+        self.last_own = False
         self.receipts, self.pending, self.before_open = Receipts(), {}, 0
         self.screen_changed = 0
         self.spent, self.spent_cid, self.card = "", "", None
         self.unsure = Unsure()
+        self.mouse_only: set[tuple[int, ...]] = set()
+        self.readout = Readout(SimpleNamespace(say=lambda text: None, stop=lambda: None))
         self.target: TargetWindow | None = desktop.front
         self.snapshot = NO_APP
         self.sent: list[Any] = []
         self.ran: list[tuple[str, str, bool]] = []
         self.cards: list[str] = []
+        self.dropped: list[str] = []
         uia = LiveUia(desktop)
         self.shell = SimpleNamespace(
             bar=SimpleNamespace(set_answer=lambda _: None, set_message=lambda _: None),
@@ -168,10 +176,19 @@ def host(tmp_path: Path, later: list[Any], monkeypatch: pytest.MonkeyPatch) -> H
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def run(self, command: p.Command, element: p.Element | None, *, approved: bool = False) -> None:
+        def run(
+            self,
+            command: p.Command,
+            element: p.Element | None,
+            *,
+            approved: bool = False,
+            drop: p.Element | None = None,
+        ) -> None:
             if command.verdict == "confirm" and not approved:
                 raise DispatchRefused("not_approved", "this command needs the user's approval first")
             made.ran.append((command.kind, element.name if element else "", approved))
+            if drop is not None:
+                made.dropped.append(drop.name)
 
     monkeypatch.setattr(main, "Executor", Hands)
     monkeypatch.setattr(main, "idle_ms", lambda: 10_000)
@@ -466,3 +483,77 @@ def test_a_step_that_runs_starts_the_count_of_refusals_again(host: Host) -> None
         host.on_command(host.command("click", "Save"))
         host.settle()
     assert host.running and len(host.ran) == 2
+
+
+@pytest.mark.parametrize("in_front", ["the chosen one", "a popup of another app"])
+def test_inv5_after_a_switch_only_the_chosen_window_is_worked_in(
+    host: Host, monkeypatch: pytest.MonkeyPatch, in_front: str
+) -> None:
+    host.may_switch = lambda chosen: True  # type: ignore[attr-defined]
+    host.apps = ("*",)
+    other = p.OpenWindow(wid="w1", hwnd=200, process="other.exe")
+    host.snapshot = host.snapshot.model_copy(update={"windows": [other]})
+    focused: list[int] = []
+    monkeypatch.setattr(main.windows, "focus", lambda hwnd, check: focused.append(hwnd) or True)
+    hwnd = 200 if in_front == "the chosen one" else 300
+    host.desktop.front = TargetWindow(hwnd, 42, "O", "other.exe")
+    command = p.Command(
+        cid="c9", kind="switch_window", target="w1", observation=host.snapshot.id, verdict="allow"
+    )
+    host.on_command(command)
+    assert focused == [200]
+    assert (host.target is not None and host.target.hwnd == 200) == (in_front == "the chosen one")
+
+
+def test_inv7_the_host_remembers_that_the_task_worked_in_a_page(host: Host) -> None:
+    page = p.UiaSnapshot(id="n", window=p.WindowInfo(hwnd=1, title="", process="chrome.exe"), elements=[])
+    host.on_snapshot(host.run_id, page, "")
+    assert not host.paged  # it only happened to be in front
+    host.acted = True
+    host.on_snapshot(host.run_id, page, "")
+    write = p.Command(cid="c", kind="write_file", args={"path": "a.txt", "content": "x"}, verdict="allow")
+    assert host.paged and host.check(write)[0].verdict == "confirm"
+
+
+def test_inv7_the_host_counts_a_page_carried_into_the_next_app(host: Host) -> None:
+    page = p.UiaSnapshot(id="n", window=p.WindowInfo(hwnd=1, title="", process="chrome.exe"), elements=[])
+    host.on_snapshot(host.run_id, page, "")  # the task began with a page in front
+    assert not host.paged
+    nothing = p.UiaSnapshot(id="m", window=p.WindowInfo(hwnd=0, title="", process=""), elements=[])
+    host.on_snapshot(host.run_id, nothing, "")  # the engine may carry the text even with no window
+    assert host.paged
+
+
+def test_inv8_a_folder_window_gone_to_control_panel_is_not_looked_at_or_acted_in(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked = len(host.sent)
+    command = host.command("click", "Save")
+    monkeypatch.setattr(main.allowlist, "is_control_panel", lambda window: True)
+    host.on_command(command)
+    host.settle()
+    assert host.ran == [] and "Control Panel" in (host.results()[-1].error or "")
+    assert all(not m.elements for m in host.sent[looked:] if isinstance(m, p.UiaSnapshot))
+
+
+def drag(host: Host) -> None:
+    to = next(e.eid for e in host.snapshot.elements if e.name == "Delete")
+    host.on_command(host.command("drag", "Save", to=to))
+
+
+def test_inv5_a_drag_asks_and_then_runs_with_both_ends(host: Host) -> None:
+    drag(host)
+    assert host.cards == ["c1"] and not host.ran
+    host.on_confirmed("c1")
+    host.settle()
+    assert host.ran == [("drag", "Save", True)] and host.dropped == ["Delete"]
+
+
+@pytest.mark.parametrize("end", ["save", "delete"])
+def test_a_drag_is_refused_if_either_end_moved_while_the_card_was_up(host: Host, end: str) -> None:
+    drag(host)
+    getattr(host.desktop, end).BoundingRectangle = box((400, 400, 480, 430))
+    host.on_confirmed("c1")
+    host.settle()
+    assert not host.ran
+    assert any(r.status == "precondition_failed" and "moved" in (r.error or "") for r in host.results())
