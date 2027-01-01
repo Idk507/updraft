@@ -433,8 +433,14 @@ class ToolRunner:
                 "the path now points somewhere outside the folders I may write to"
             )  # a link changed
         saved = self._keep(target) if target.exists() else None
-        with target.open("w", encoding="utf-8", newline="") as file:
-            file.write(content)
+        data = content.encode("utf-8")
+        # "r+b" so that a file that cannot be written fails before the copy is offered to "undo", and so
+        # that a hidden file, which "wb" is refused for, can still be written.
+        with target.open("r+b" if saved else "wb") as file:
+            if saved:
+                self._note(target, saved)
+                file.truncate()
+            file.write(data)
         note = f" (the old version is saved at {saved})" if saved else ""
         return f"wrote {len(content)} characters to {folders.short(target, self.places())}{note}"
 
@@ -463,6 +469,9 @@ class ToolRunner:
                 file.write(data)
             self.check_running()  # Stop may have come in the meantime (INV-2)
             os.replace(name, target)
+            if saved:  # only now: a restore that failed must leave the same undo on offer
+                with contextlib.suppress(OSError):  # the file is restored; the caller sees it is not offered
+                    self._note(target, saved)
         finally:
             Path(name).unlink(missing_ok=True)
         return saved
@@ -483,13 +492,17 @@ class ToolRunner:
                 continue
         else:
             raise Precondition("I could not save the old version first, so I did not replace the file")
-        with (folder / "index.jsonl").open("a", encoding="utf-8") as index:
-            index.write(json.dumps({"time": stamp, "original": str(target), "copy": str(copy)}) + "\n")
         for old in folder.glob("*-*-*"):
             with contextlib.suppress(OSError):
                 if old.is_file() and time.time() - old.stat().st_mtime > 30 * 86400:
                     old.unlink()
         return copy
+
+    def _note(self, target: Path, copy: Path) -> None:
+        """Offer this copy to the next "undo". Its name starts with the time it was saved."""
+        record = {"time": copy.name[:15], "original": str(target), "copy": str(copy)}
+        with (self.undo_folder() / "index.jsonl").open("a", encoding="utf-8") as index:
+            index.write(json.dumps(record) + "\n")
 
     def _open(self, app: str, path: str) -> str:
         if app == "chrome":

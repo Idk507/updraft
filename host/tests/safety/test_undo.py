@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,7 +56,7 @@ def entry(runner: ToolRunner, original: Path, copy: Path) -> None:
 def test_inv5_undo_saves_the_current_version_before_restoring(tmp_path: Path) -> None:
     runner, target = changed(tmp_path)
     change = runner.last_change()
-    assert change is not None and change.original == target.resolve()
+    assert change is not None and change.original == target.resolve() and change.saved
     saved = runner.restore(change)
     assert target.read_text() == "first"
     assert saved is not None and saved.read_text() == "second"
@@ -64,6 +65,60 @@ def test_inv5_undo_saves_the_current_version_before_restoring(tmp_path: Path) ->
     runner.restore(again)
     assert target.read_text() == "second"
     assert not list(runner.workspace.glob("*.tmp"))
+
+
+def test_inv5_a_restore_that_fails_leaves_the_same_undo_on_offer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, target = changed(tmp_path)
+    change = runner.last_change()
+    assert change is not None
+
+    def locked(*_: object) -> None:
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("os.replace", locked)
+        with pytest.raises(PermissionError):
+            runner.restore(change)
+    assert runner.last_change() == change
+    assert target.read_text() == "second"
+    assert not list(runner.workspace.glob("*.tmp"))
+
+
+def test_inv5_a_write_that_cannot_open_the_file_does_not_replace_the_undo(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    change = runner.last_change()
+    target.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(Precondition):
+            replace(runner, "notes.txt", "third")
+    finally:
+        target.chmod(stat.S_IWRITE | stat.S_IREAD)
+    assert runner.last_change() == change
+
+
+def test_inv10_a_restore_that_cannot_be_noted_still_counts_as_done(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    change = runner.last_change()
+    assert change is not None
+    index = runner.undo_folder() / "index.jsonl"
+    index.chmod(stat.S_IREAD)
+    try:
+        saved = runner.restore(change)
+    finally:
+        index.chmod(stat.S_IWRITE | stat.S_IREAD)
+    assert target.read_text() == "first"
+    assert saved is not None and saved.read_text() == "second"
+
+
+def test_a_hidden_file_can_be_replaced_and_undone(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    subprocess.run(["attrib", "+h", str(target)], check=True)  # noqa: S603, S607 - fixed argv
+    replace(runner, "notes.txt", "third")
+    assert target.read_text() == "third"
+    change = runner.last_change()
+    assert change is not None and change.copy.read_text() == "second"
 
 
 def test_a_deleted_file_comes_back(tmp_path: Path) -> None:

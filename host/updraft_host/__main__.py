@@ -444,8 +444,9 @@ class Controller(QObject):
         cid = f"undo-{uuid.uuid4().hex}"
         self.undo = (cid, change)
         self.audit.write("review.shown", "agent", cid=cid)
+        when = f"\nSaved {change.saved}" if change.saved else ""
         self.shell.request_review(
-            f"Undo: put back the earlier version of this file?\n{change.original}",
+            f"Undo: put back the earlier version of this file?\n{change.original}{when}",
             cid,
             seconds=REVIEW_S,
             reason="It replaces the file. What is there now is saved first, so undo again brings it back.",
@@ -460,12 +461,19 @@ class Controller(QObject):
                 return
             status, detail = "ok", ""
             try:
-                saved = self.tools(gate.check_running).restore(change)
+                runner = self.tools(gate.check_running)
+                saved = runner.restore(change)
             except (OSError, Precondition, DispatchRefused) as exc:
                 status, detail = "error", str(exc)
                 said = f"I did not undo that: {exc}"
             else:
-                again = " Type undo to switch back." if saved else ""
+                latest = runner.last_change()
+                if not saved:
+                    again = ""
+                elif latest and latest.copy == saved:
+                    again = " Type undo to switch back."
+                else:
+                    again = f" The version it replaced is saved at {saved}."
                 said = f"Put back the earlier version of {change.original}.{again}"
             self.audit.write("undo", "user", path=str(change.original), status=status, detail=detail[:300])
             self.undone.emit(run, said)

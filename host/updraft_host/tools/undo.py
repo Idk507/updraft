@@ -11,6 +11,7 @@ import json
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 
@@ -18,6 +19,7 @@ from pathlib import Path
 class Change:
     original: Path
     copy: Path
+    saved: str = ""  # when the copy was made, for the card
 
 
 def latest(folder: Path) -> Change | None:
@@ -33,8 +35,15 @@ def latest(folder: Path) -> Change | None:
         except (ValueError, KeyError, TypeError, RecursionError):
             continue
         if isinstance(original, str) and isinstance(copy, str):
-            return Change(Path(original), Path(copy))
+            return Change(Path(original), Path(copy), _when(record.get("time")))
     return None
+
+
+def _when(stamp: object) -> str:
+    try:
+        return f"{datetime.strptime(str(stamp), '%Y%m%d-%H%M%S'):%d %b %Y %H:%M}"
+    except ValueError:
+        return ""
 
 
 def _same(a: Path, b: Path) -> bool:
