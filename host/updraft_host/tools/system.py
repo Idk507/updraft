@@ -1,4 +1,5 @@
-"""Read-only answers about this laptop: what is making it slow, and what is using its storage.
+"""Read-only answers about this laptop: what is making it slow, what is using its storage, and whether it is
+connected.
 
 Nothing here takes text from the model: the planner only picks one of the topics, so these can run without a
 Confirm card. They report names and sizes. They never read file contents or process command lines.
@@ -62,13 +63,68 @@ $programs | Sort-Object Cpu -Descending | Select-Object -First 6 | ForEach-Objec
 """
 
 
+# A fixed script too. It prints no Wi-Fi key or name, no hardware (MAC) address and no IP address of this
+# PC or its router. It pings the router and 1.1.1.1 and looks up one well-known name, to tell a slow Wi-Fi
+# from a slow line from a slow name server.
+_NETWORK = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$profiles = @(Get-NetConnectionProfile)
+if ($profiles.Count -eq 0) { 'Windows reports no network connection.' }
+foreach ($p in $profiles) {
+    $a = Get-NetAdapter -InterfaceIndex $p.InterfaceIndex
+    $media = [string]$a.PhysicalMediaType
+    $kind = 'other'
+    if ($media -match '802\.11') { $kind = 'Wi-Fi' } elseif ($media -match '802\.3') { $kind = 'cable' }
+    $facts = $kind, $a.InterfaceDescription, $a.LinkSpeed, $p.IPv4Connectivity
+    'Connection: {0} ({1}), link speed {2}, Windows says: {3}' -f $facts
+}
+$vpn = @(Get-NetAdapter | Where-Object {
+    $_.Status -eq 'Up' -and $_.InterfaceDescription -match 'VPN|TAP-|WireGuard|Wintun' })
+$vpn += @(Get-VpnConnection | Where-Object { $_.ConnectionStatus -eq 'Connected' })
+'VPN active: {0}' -f $(if ($vpn) { 'yes' } else { 'none found' })
+$wanted = '^\s*(Signal|Radio type|Band|Channel|Receive rate|Transmit rate)\b'
+$wifi = @(netsh wlan show interfaces | Select-String -Pattern $wanted)
+$wifi | ForEach-Object { 'Wi-Fi ' + $_.Line.Trim() }
+if ($wifi.Count -eq 0) { 'Wi-Fi signal details: none read (cable, no permission, or non-English Windows).' }
+function Measure-Ping([string]$label, [string]$target) {
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $times = @(1..4 | ForEach-Object {
+        $r = $ping.Send($target, 1500)
+        if ($r.Status -eq 'Success') { $r.RoundtripTime } })
+    if ($times.Count -eq 0) { '{0}: no reply (4 of 4 lost)' -f $label }
+    else {
+        $average = ($times | Measure-Object -Average).Average
+        '{0}: {1:N0} ms on average, {2} of 4 lost' -f $label, $average, (4 - $times.Count)
+    }
+}
+$routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric
+$gateway = ($routes | Select-Object -First 1).NextHop
+if ($gateway -and $gateway -ne '0.0.0.0') { Measure-Ping 'Reply from your router' $gateway }
+Measure-Ping 'Reply from the internet (1.1.1.1)' '1.1.1.1'
+$watch = [System.Diagnostics.Stopwatch]::StartNew()
+try {
+    $null = [System.Net.Dns]::GetHostAddresses('www.microsoft.com')
+    'Looking up a web address (DNS): {0} ms' -f $watch.ElapsedMilliseconds
+} catch { 'Looking up a web address (DNS): failed' }
+"""
+
+
 def performance(check: Check, timeout_s: float = 40.0) -> str:
+    return _run(_PERFORMANCE, "performance numbers", check, timeout_s)
+
+
+def network(check: Check, timeout_s: float = 40.0) -> str:
+    return _run(_NETWORK, "network details", check, timeout_s)
+
+
+def _run(script: str, what: str, check: Check, timeout_s: float) -> str:
     shell = shutil.which("pwsh") or shutil.which("powershell")
     if shell is None:
         raise Precondition("PowerShell is not available")
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(  # noqa: S603 - fixed argv and a fixed script
-            [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _PERFORMANCE],
+            [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.DEVNULL,
@@ -79,7 +135,7 @@ def performance(check: Check, timeout_s: float = 40.0) -> str:
             while process.poll() is None:
                 check()
                 if time.monotonic() > deadline:
-                    raise Precondition("Windows took too long to report its performance numbers")
+                    raise Precondition(f"Windows took too long to report its {what}")
                 time.sleep(0.05)
         except BaseException:
             process.kill()
@@ -88,7 +144,7 @@ def performance(check: Check, timeout_s: float = 40.0) -> str:
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace").strip()
     if not text:
-        raise Precondition("Windows did not report any performance numbers")
+        raise Precondition(f"Windows did not report any {what}")
     return text
 
 
@@ -182,7 +238,7 @@ def storage(check: Check, home: Path | None = None, budget_s: float = 45.0) -> s
     return "\n".join(lines)
 
 
-TOPICS = {"performance": performance, "storage": storage}
+TOPICS = {"performance": performance, "storage": storage, "network": network}
 
 
 def report(topic: str, check: Check) -> str:
@@ -190,4 +246,6 @@ def report(topic: str, check: Check) -> str:
         return performance(check)
     if topic == "storage":
         return storage(check)
-    raise Precondition(f"I can report on performance or storage, not {topic!r}")
+    if topic == "network":
+        return network(check)
+    raise Precondition(f"I can report on performance, storage or the network, not {topic!r}")

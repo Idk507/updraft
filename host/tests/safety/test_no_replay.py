@@ -604,3 +604,12 @@ def test_inv10_a_damaged_audit_file_does_not_stop_the_start(tmp_path: Path) -> N
     store = journal.Unsure.load(tmp_path)
 
     assert store.has("abc") and store.unread == ["audit-9999-01-01.jsonl"]
+
+
+def test_inv10_a_repeat_after_a_crash_settles_the_crashed_send(tmp_path: Path) -> None:
+    send = {"ts": "2999-01-01T00:00:00", "event": "dispatch", "fingerprint": "m", "description": "m"}
+    done = {"ts": "2999-01-01T00:00:00", "event": "command", "dispatch_id": "2", "unknown": False}
+    records = [{**send, "dispatch_id": "1"}, {**send, "dispatch_id": "2"}, done]
+    lines = "".join(json.dumps(r) + "\n" for r in records)
+    (tmp_path / "audit-2999-01-01.jsonl").write_text(lines, encoding="utf-8")
+    assert journal.Unsure.load(tmp_path).lines() == []

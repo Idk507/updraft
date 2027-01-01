@@ -31,7 +31,7 @@ import updraft_protocol as p
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 from updraft_protocol import rules
-from updraft_protocol.questions import is_question
+from updraft_protocol.questions import is_memory_edit, is_question, is_undo
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
@@ -53,6 +53,7 @@ from updraft_host.receipts import describe as describe_step
 from updraft_host.shell import Activity, OverlayShell, ShellError
 from updraft_host.tools import KINDS as TOOL_KINDS
 from updraft_host.tools import ToolRunner, redact
+from updraft_host.tools.undo import Change
 from updraft_host.tray import Tray
 from updraft_host.ui.command_bar import BarState
 from updraft_host.ui.cursor import CursorState
@@ -118,7 +119,14 @@ class Worker:
         with auto.UIAutomationInitializerInThread():
             uia = LiveUia(auto)
             while (job := self._jobs.get()) is not None:
-                job(uia)
+                try:
+                    job(uia)
+                finally:
+                    self._jobs.task_done()
+
+    @property
+    def busy(self) -> bool:
+        return self._jobs.unfinished_tasks > 0
 
     def submit(self, job: Callable[[LiveUia], None]) -> None:
         self._jobs.put(job)
@@ -134,6 +142,7 @@ class Controller(QObject):
     executed = Signal(int, object, str, str, str, str)
     snapshot_ready = Signal(int, object, str)  # run id, UiaSnapshot or None, error
     progressed = Signal(int, str)  # run id, what a long command is doing
+    undone = Signal(int, str)  # run id, what to tell the user about an undo
 
     def __init__(self, app: QApplication, args: argparse.Namespace, link: Link, audit: AuditLog) -> None:
         super().__init__()
@@ -171,6 +180,7 @@ class Controller(QObject):
         self.acted = False  # a step of this task has acted in a window or opened one
         self.before_open = 0  # the window in front when open_app was sent
         self.settings: SettingsDialog | None = None  # the open Settings window
+        self.undo: tuple[str, Change] | None = None  # the undo on the Confirm card: card id, what it restores
         self.restart = False  # settings changed: start a new Updraft once this one has shut down
         self.workspace = Path(args.workspace).resolve()
         self.worker = Worker()
@@ -182,6 +192,7 @@ class Controller(QObject):
         self.executed.connect(self.on_executed)
         self.snapshot_ready.connect(self.on_snapshot)
         self.progressed.connect(self.on_progress)
+        self.undone.connect(self.on_undone)
         link.received.connect(self.on_message)
         link.lost.connect(self.on_engine_lost)
         self.shell.command_submitted.connect(self.on_task)
@@ -343,11 +354,15 @@ class Controller(QObject):
         self.readout.stop()
         if source == "typed":
             self.voice.cancel()
+        if is_undo(text):  # never sent to the engine; a paused task stays as it was
+            self.offer_undo()
+            return
         self.run_id += 1
         word = text.strip().strip(".!").lower()
         resume = source == "typed" and word in {"continue", "resume"} and bool(self.task)  # never by voice
-        # A question about Updraft, the time or the date changes nothing about the task (the engine agrees).
-        self.asking = is_question(text)
+        # A question about Updraft, the time or the date, or a change to what is remembered, is not a task and
+        # changes nothing about the paused one (the engine agrees).
+        self.asking = is_question(text) or is_memory_edit(text, lambda: self.memory_facts())
         follow_up = self.follow_up and source == "typed" and bool(self.task) and not resume
         follow_up = follow_up and not self.asking
         self.follow_up, self.paused_at = False, -REDIRECT_S
@@ -375,6 +390,15 @@ class Controller(QObject):
         self.starting = True
         QTimer.singleShot(SETTLE_MS, lambda: self.begin(run, text, source, follow_up=follow_up))
 
+    def memory_facts(self) -> list[str]:
+        """The engine's memory file, read only to tell "forget my birthday" from a task."""
+        path = self.audit.path.parent.parent / "updraft-memory.md"
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        return [line[2:].strip() for line in lines if line.startswith("- ")]
+
     def begin(self, run: int, text: str, source: str, *, follow_up: bool = False) -> None:
         if run != self.run_id:
             return
@@ -397,6 +421,93 @@ class Controller(QObject):
         self.snapshot, self.card = NO_APP, None  # a command planned for the last task finds nothing to act on
         self.link.send(p.TextInput(text=text, source=source, follow_up=follow_up))  # type: ignore[arg-type]
         self.take_snapshot()
+
+    # ---- undo ---------------------------------------------------------------------------------------
+
+    def offer_undo(self) -> None:
+        """Show the latest replaced file on a Confirm card. Nothing is restored without that click (INV-5)."""
+        if getattr(self.worker, "busy", False):  # a stopped write may still be noting its copy
+            self.message("The last step is still finishing. Type undo again in a moment.")
+            return
+        runner = self.tools()
+        try:
+            change = runner.last_change()
+        except OSError as exc:
+            self.audit.write("undo.refused", "agent", detail=type(exc).__name__)
+            self.message("I cannot read the list of what can be undone, so I changed nothing.")
+            return
+        if change is None:
+            self.message("There is nothing to undo.")
+            return
+        if problem := runner.why_not_restore(change):
+            self.audit.write("undo.refused", "agent", detail=redact(problem)[:300])
+            self.message(f"I did not undo that: {problem}.")
+            return
+        if not self.drive:
+            self.message(f"Watch-only. I would put back the earlier version of {change.original}.")
+            return
+        try:
+            self.shell.start_session()
+            self.guard.arm()  # clears the pause event, as for any task
+            self.guard.disarm()  # the user needs the mouse to answer
+        except (ShellError, GuardError) as exc:
+            self.shell.end_session()
+            self.message(f"I cannot start safely: {exc}")
+            return
+        self.run_id += 1
+        self.running = True
+        cid = f"undo-{uuid.uuid4().hex}"
+        self.undo = (cid, change)
+        self.audit.write("review.shown", "agent", cid=cid)
+        when = f"\nSaved {change.saved}" if change.saved else ""
+        self.shell.request_review(
+            f"Undo: put back the earlier version of this file?\n{change.original}{when}",
+            cid,
+            seconds=REVIEW_S,
+            reason="It replaces the file. What is there now is saved first, so undo again brings it back.",
+        )
+
+    def run_undo(self, change: Change) -> None:
+        run = self.run_id
+        gate = self.shell.dispatch_gate()
+
+        def job(uia: LiveUia) -> None:
+            if run != self.run_id:
+                return
+            status, detail = "ok", ""
+            try:
+                runner = self.tools(gate.check_running)
+                saved = runner.restore(change)
+            except (OSError, Precondition, DispatchRefused) as exc:
+                status, detail = "error", str(exc)
+                said = f"I did not undo that: {exc}"
+            else:
+                latest = None
+                with contextlib.suppress(OSError):
+                    latest = runner.last_change()
+                if not saved:
+                    again = ""
+                elif latest and latest.copy == saved:
+                    again = " Type undo to switch back."
+                else:
+                    again = f" The version it replaced is saved at {saved}."
+                said = f"Put back the earlier version of {change.original}.{again}"
+            self.audit.write("undo", "user", path=str(change.original), status=status, detail=detail[:300])
+            self.undone.emit(run, said)
+
+        self.worker.submit(job)
+
+    def on_undone(self, run: int, said: str) -> None:
+        if run == self.run_id and self.running:
+            self.end_undo(said)
+
+    def end_undo(self, said: str) -> None:
+        self.run_id += 1
+        self.running = False
+        self.undo = None
+        self.guard.disarm()
+        self.shell.end_session()
+        self.message(said)
 
     def take_snapshot(self) -> None:
         if not self.running:
@@ -808,6 +919,13 @@ class Controller(QObject):
     # ---- review -------------------------------------------------------------------------------------
 
     def on_confirmed(self, cid: str) -> None:
+        if self.undo is not None:
+            shown, change = self.undo
+            if shown == cid and self.running:
+                self.undo = None  # a card is answered once
+                self.audit.write("review.approved", "user", cid=cid)
+                self.run_undo(change)
+            return
         approval = self.card
         if approval is None or approval.command.cid != cid or not self.running:
             return
@@ -833,6 +951,9 @@ class Controller(QObject):
 
     def on_cancelled(self, cid: str, reason: str) -> None:
         self.audit.write("review.cancelled", "user" if reason == "user" else "agent", cid=cid, reason=reason)
+        if self.undo is not None and self.undo[0] == cid:
+            self.end_undo("Cancelled. Nothing changed.")
+            return
         if cid not in self.pending or not self.running:
             return
         self.pending.pop(cid, None)
@@ -894,6 +1015,7 @@ class Controller(QObject):
         self.starting = False
         self.running = False  # before anything that can re-enter through a signal
         self.pending, self.card = {}, None
+        self.undo = None
         winapi.set_pause_event()
         self.guard.disarm()
         self.unsure.stop()  # what was sent and has no result yet may or may not have happened

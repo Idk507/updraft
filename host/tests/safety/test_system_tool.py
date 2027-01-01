@@ -32,7 +32,7 @@ def test_inv7_after_reading_untrusted_text_even_a_report_asks() -> None:
 
 @pytest.mark.safety
 @pytest.mark.parametrize("topic", ["", "passwords", "performance; whoami", "../"])
-def test_inv4_only_the_two_known_reports_exist(topic: str) -> None:
+def test_inv4_only_the_known_reports_exist(topic: str) -> None:
     assert review("system_info", topic=topic).command.verdict == "deny"
 
 

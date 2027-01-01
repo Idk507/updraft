@@ -87,7 +87,9 @@ def match(text: str) -> Instant | None:
         way = phrase.split()[1]
         return Instant(f"Scrolling {way}", f"Done: scrolled {way}.", "scroll", {"amount": _SCROLL[phrase]})
     if phrase in _KEYS:
-        return Instant(f"Pressing {phrase}", f"Done: {phrase}.", "press", {"keys": _KEYS[phrase]})
+        # One key mutes and unmutes, and nothing tells us which it did.
+        done = "Toggled mute." if _KEYS[phrase] == "volumemute" else f"Done: {phrase}."
+        return Instant(f"Pressing {phrase}", done, "press", {"keys": _KEYS[phrase]})
     if phrase in {"new tab", "open a new tab"}:
         return Instant("Opening a new tab", "Done: new tab.", "press", {"keys": "ctrl+t"})
     verb, _, name = phrase.partition(" ")

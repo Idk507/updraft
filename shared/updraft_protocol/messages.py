@@ -85,7 +85,7 @@ CommandKind = Literal[
     "click", "double_click", "type", "press", "scroll", "done",
     "shell", "write_file", "make_folder", "open_app", "browse", "system_info",
     "right_click", "hover", "switch_window", "wait", "compose_email", "list_folder",
-    "drag",
+    "drag", "find_files",
 ]  # fmt: skip
 
 

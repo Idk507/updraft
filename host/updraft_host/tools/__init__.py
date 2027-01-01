@@ -9,6 +9,7 @@ is killed (INV-2, INV-3).
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import re
@@ -35,7 +36,7 @@ from updraft_protocol.rules import (
 from updraft_host.input.allowlist import NEVER
 from updraft_host.input.executor import Precondition, Unfinished
 from updraft_host.input.gate import DispatchRefused
-from updraft_host.tools import browser, folders, system
+from updraft_host.tools import browser, find, folders, system, undo
 from updraft_host.tools.job import Job
 
 KINDS = TOOLS
@@ -60,6 +61,27 @@ _SECRET_VALUE = re.compile(
     r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
     r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
 )
+# A file name that seems to carry a secret, not merely to be about one: "passwords.xlsx" is a name to show,
+# "password hunter2.txt" is not.
+_SECRET_IN_NAME = re.compile(
+    r"(?<![a-z])(?:pin|otp|cvv)(?:[\s_-]*code)?[\s_=:#.-]*\d{3,}|"
+    r"(?:pass(?:word|code|phrase)|passwd|pwd|(?<![a-z])(?:pin|otp|cvv))(?:code)?"
+    r"(?:[\s_=:#-]+(?:is[\s_=:-]+)?)(?=\S*\d)\S+|(?<!\d)(?:\d[ -]?){15}\d(?!\d)|"
+    r"pass(?:word|code|phrase)[\s_]*(?:[=:]|is[\s_])[\s_]*\S+",
+    re.IGNORECASE,
+)
+
+
+def _shown(path: str) -> str:
+    """``path`` as it may be sent to the model: a part that seems to carry a secret is left out (INV-9)."""
+    parts = path.split("/")
+    for i, part in enumerate(parts):
+        stem, suffix = os.path.splitext(part)
+        if _SECRET_IN_NAME.search(stem) or redact(part) != part:
+            parts[i] = f"<name hidden, it may hold a secret>{suffix}"
+    return "/".join(parts)
+
+
 # The apps _open hands a file or folder to. Any other is only started.
 TAKES_A_PATH = frozenset({"explorer", "vscode", "notepad", "paint", "chrome"})
 
@@ -78,6 +100,19 @@ def clean_env(env: Mapping[str, str]) -> dict[str, str]:
         and not _PACKAGER_NAME.search(name)
         and (name.upper().endswith("PROXY") or not _URL_LOGIN.search(value))  # a proxy needs its login
     }
+
+
+def _swap_in(new: str, target: Path) -> None:
+    """``os.replace`` that keeps the old file's attributes and permissions.
+    https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew"""
+    if os.name != "nt":
+        os.replace(new, target)
+        return
+    replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    replace.argtypes = [ctypes.c_wchar_p] * 3 + [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    replace.restype = ctypes.c_int
+    if not replace(str(target), new, None, 0, None, None):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _shorten(text: str) -> str:
@@ -243,6 +278,7 @@ class ToolRunner:
         places += [
             home / "OneDrive" / name for name in names
         ]  # not "OneDrive - <company>": that syncs to an employer
+        places = [place for place in places if not folders.is_company(place)]
         places += [place for place in self.places().values() if folders.is_private(place, home)]
         return [self.workspace.resolve(), *places]
 
@@ -316,6 +352,14 @@ class ToolRunner:
                             args.get("sort") == "size",
                         )
                     )
+                case "find_files":
+                    return redact(
+                        self._find(
+                            str(args.get("name") or ""),
+                            str(args.get("kind") or ""),
+                            int(args.get("days") or 0),
+                        )
+                    )
                 case "wait":
                     until = time.monotonic() + float(args["seconds"])
                     while time.monotonic() < until:
@@ -335,6 +379,32 @@ class ToolRunner:
                     return _shorten(page)
         except (OSError, browser.BrowserError) as exc:
             raise Precondition(redact(f"{type(exc).__name__}: {exc}")) from exc
+
+    def _find(self, name: str, kind: str, days: int) -> str:
+        """Desktop, Documents, Downloads and Pictures: where they really are, and their personal OneDrive
+        copies. A folder that syncs to a company is left alone."""
+        home = (self.home or Path.home()).resolve()
+        names = ("Desktop", "Documents", "Downloads", "Pictures")
+        places = self.places()
+        real = [places[n] for n in names]
+        looked = [place for place in real if folders.is_private(place, home)]
+        looked += [home / n for n in names] + [home / "OneDrive" / n for n in names]
+        looked = [place for place in looked if not folders.is_company(place)]
+        found, total, complete = find.search(looked, name, kind, days, self.check_running)
+        lines = [
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(f.modified))}  "
+            f"{'folder' if f.folder else _size(f.size)}  {_shown(folders.short(f.path, places))}"
+            for f in found
+        ]
+        if not lines:
+            lines = ["nothing by that name in Desktop, Documents, Downloads or Pictures"]
+        if total > len(found):
+            lines.append(f"... and {total - len(found)} older ones")
+        if not complete:
+            lines.append("(not everything was searched: it took too long, or a folder could not be read)")
+        if any(part.lower().startswith("onedrive - ") for place in real for part in place.parts):
+            lines.append("(folders that sync to a company were not searched)")
+        return "\n".join(lines)
 
     def _list(self, path: str, match: str, by_size: bool = False) -> str:
         """Newest first, so what was just downloaded is never cut off, or largest first, folders counted with
@@ -361,7 +431,7 @@ class ToolRunner:
             return f"{_size(size)} folder" if by_size else "folder"
 
         lines = [
-            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {name}"
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {_shown(name)}"
             for when, name, is_dir, size in rows[:MAX_LISTED]
         ]
         rest = "smaller" if by_size else "older"
@@ -400,15 +470,61 @@ class ToolRunner:
                 "the path now points somewhere outside the folders I may write to"
             )  # a link changed
         saved = self._keep(target) if target.exists() else None
-        with target.open("w", encoding="utf-8", newline="") as file:
-            file.write(content)
+        data = content.encode("utf-8")
+        # "r+b" so that a file that cannot be written fails before the copy is offered to "undo", and so
+        # that a hidden file, which "wb" is refused for, can still be written.
+        with target.open("r+b" if saved else "wb") as file:
+            if saved:
+                self._note(target, saved)
+                file.truncate()
+            file.write(data)
         note = f" (the old version is saved at {saved})" if saved else ""
         return f"wrote {len(content)} characters to {folders.short(target, self.places())}{note}"
+
+    def undo_folder(self) -> Path:
+        return Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+
+    def last_change(self) -> undo.Change | None:
+        return undo.latest(self.undo_folder())
+
+    def why_not_restore(self, change: undo.Change) -> str:
+        return undo.refusal(change, self.undo_folder(), self.roots())
+
+    def restore(self, change: undo.Change) -> Path | None:
+        """Put the saved copy back. Only for a change the user confirmed on the card (INV-5). The version
+        there now is saved first, and its copy's path returned; None if the file was gone."""
+        self.check_running()
+        if problem := self.why_not_restore(change):
+            raise Precondition(problem)
+        data = change.copy.read_bytes()  # before anything that prunes old copies
+        target = change.original
+        target.parent.mkdir(parents=True, exist_ok=True)
+        saved = self._keep(target) if target.exists() else None
+        descriptor, name = tempfile.mkstemp(prefix=".updraft-undo-", suffix=".tmp", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(data)
+            self.check_running()  # Stop may have come in the meantime (INV-2)
+            if saved and target.read_bytes() != saved.read_bytes():
+                raise Precondition("the file changed just now, so I left it as it is")
+            if saved:
+                _swap_in(name, target)
+            else:
+                try:
+                    os.rename(name, target)  # on Windows this fails if a file has appeared meanwhile
+                except FileExistsError as exc:
+                    raise Precondition("the file changed just now, so I left it as it is") from exc
+            if saved:  # only now: a restore that failed must leave the same undo on offer
+                with contextlib.suppress(OSError):  # the file is restored; the caller sees it is not offered
+                    self._note(target, saved)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return saved
 
     def _keep(self, target: Path) -> Path:
         """A copy of a file that is about to be replaced, so that replacing it can be undone. Copies older
         than 30 days are removed."""
-        folder = Path(os.environ.get("UPDRAFT_UNDO") or (self.home or Path.home()) / ".updraft" / "undo")
+        folder = self.undo_folder()
         folder.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         for number in range(1000):
@@ -421,13 +537,22 @@ class ToolRunner:
                 continue
         else:
             raise Precondition("I could not save the old version first, so I did not replace the file")
-        with (folder / "index.jsonl").open("a", encoding="utf-8") as index:
-            index.write(json.dumps({"time": stamp, "original": str(target), "copy": str(copy)}) + "\n")
+        pruned = False
         for old in folder.glob("*-*-*"):
             with contextlib.suppress(OSError):
                 if old.is_file() and time.time() - old.stat().st_mtime > 30 * 86400:
                     old.unlink()
+                    pruned = True
+        if pruned:
+            with contextlib.suppress(OSError):  # tidying only: the index may stay long
+                undo.compact(folder)
         return copy
+
+    def _note(self, target: Path, copy: Path) -> None:
+        """Offer this copy to the next "undo". Its name starts with the time it was saved."""
+        record = {"time": copy.name[:15], "original": str(target), "copy": str(copy)}
+        with (self.undo_folder() / "index.jsonl").open("a", encoding="utf-8") as index:
+            index.write(json.dumps(record) + "\n")
 
     def _open(self, app: str, path: str) -> str:
         if app == "chrome":

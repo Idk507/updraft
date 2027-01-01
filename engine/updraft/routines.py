@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from updraft_protocol.questions import HISTORY, MEMORY, TODAY
+from updraft_protocol.questions import FORGET_ALL, HISTORY, MEMORY, TODAY, UNDO
 from updraft_protocol.questions import ROUTINES as _LIST
 
 from updraft import instant, memory
@@ -36,7 +36,7 @@ def _key(name: str) -> str:
 def _taken(name: str) -> bool:
     """The name already does something when typed by itself."""
     key = _key(name)
-    fixed = {"continue", "resume"} | _LIST | HISTORY | TODAY | MEMORY | memory.ALL
+    fixed = {"continue", "resume"} | _LIST | HISTORY | TODAY | MEMORY | UNDO | FORGET_ALL
     return key in fixed or bool(_VERBS.match(key) or instant.match(key) or instant.answer(key))
 
 
@@ -45,6 +45,10 @@ class Routines:
         self.path = path
 
     def all(self) -> dict[str, str]:
+        """As ``_all``, without what an older, looser rule kept: never listed or run (INV-9)."""
+        return {n: w for n, w in self._all().items() if not memory.secret(" ".join(f"{n} {w}".split()))}
+
+    def _all(self) -> dict[str, str]:
         """Name -> words. ``- name: words``; the lines of longer words follow, two spaces in."""
         try:
             lines = self.path.read_text(encoding="utf-8").split("\n")
@@ -79,11 +83,11 @@ class Routines:
         words = "\n".join(words.strip().splitlines())
         if _taken(name):
             return f"{name!r} already means something to me. Pick another name."
-        if memory.SECRET.search(" ".join(f"{name} {words}".split())):
+        if memory.secret(" ".join(f"{name} {words}".split())):
             return "I don't keep passwords, keys or long numbers, so I did not save that."
         if len(words) > MAX_WORDS:
             return "That task is too long to save."
-        routines = self.all()
+        routines = self._all()  # held-back ones stay in the file
         kept = {n: w for n, w in routines.items() if _key(n) != _key(name)}
         if len(kept) >= MAX_ROUTINES:
             return f"I can only keep {MAX_ROUTINES} routines. Forget one first."
@@ -116,7 +120,7 @@ class Routines:
                     )
                 return self.save(next(filter(None, save.groups())), last)
             if forget:
-                routines = self.all()
+                routines = self._all()
                 kept = {n: w for n, w in routines.items() if _key(n) != _key(forget.group(1))}
                 if len(kept) == len(routines):
                     return f"You have no routine called {forget.group(1)!r}."

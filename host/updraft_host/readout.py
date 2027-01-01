@@ -33,7 +33,10 @@ _MARKDOWN = (
 
 def _hide(text: str, values: Iterable[str]) -> str:
     for value in values:
-        found = re.escape(value)
+        # Any run of spaces or line breaks: the answer may carry the same words on one line.
+        found = r"\s+".join(map(re.escape, value.split()))
+        if not found:
+            continue
         # A short plain word is matched whole, or "cat" would eat "category".
         if len(value) < 8 and value.isascii() and value.isalpha():
             found = rf"(?<![A-Za-z]){found}(?![A-Za-z])"

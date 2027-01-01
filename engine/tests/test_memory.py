@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import updraft_protocol as p
 from updraft import planner
-from updraft.memory import SECRET, Memory
+from updraft.memory import SECRET, Memory, secret
 from updraft.server import Session
 
 
@@ -190,3 +190,135 @@ def test_web_addresses_are_not_mistaken_for_the_folder(words: str) -> None:
 def test_a_secretary_is_not_a_secret() -> None:
     assert not SECRET.search("my secretary is Anita")
     assert SECRET.search("the client_secret is abc") and SECRET.search("my secrets are here")
+
+
+async def test_forgetting_my_birthday_keeps_my_sisters(memory: Memory) -> None:
+    await tell(memory, "remember my sister's birthday is 3 May")
+    await tell(memory, "remember my birthday is 9 June")
+    _, said = await tell(memory, "forget my birthday")
+    assert said == ["Forgotten:\n- my birthday is 9 June"]
+    assert memory.facts() == ["my sister's birthday is 3 May"]
+
+
+async def test_several_matches_delete_nothing_until_one_is_named(memory: Memory) -> None:
+    await tell(memory, "remember Asha's birthday is 3 May")
+    await tell(memory, "remember Ravi's birthday is 9 June")
+    _, said = await tell(memory, "forget birthday")
+    assert "forgot nothing" in said[0] and "Asha" in said[0] and "Ravi" in said[0]
+    assert len(memory.facts()) == 2
+    await tell(memory, "forget Ravi's birthday is 9 June")
+    assert memory.facts() == ["Asha's birthday is 3 May"]
+
+
+@pytest.mark.parametrize(
+    "fact", ["the review is on 2027-01-15 10:00", "standup is at 09:30:00 from 2027-01-04"]
+)
+def test_a_date_and_a_time_are_not_a_long_number(fact: str) -> None:
+    assert not secret(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "card 4111111111111111 exp 2027-01-15",
+        "4000 2027-01-15 1234",
+        "account 123456789",
+        "2027-01-15 123456789",
+        "12:3456 7890 1234",
+    ],
+)
+def test_inv9_card_numbers_are_still_not_kept(fact: str) -> None:
+    assert secret(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    ["pin chrome to the taskbar", "pin this window on top", "I pin my favourite folder to quick access"],
+)
+def test_pinning_something_is_not_a_secret(fact: str) -> None:
+    assert not secret(fact)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "pin 4821",
+        "pin: 4821",
+        "the pin is four eight two one",
+        "4821 is my pin",
+        "pin for my card is 4821",
+        "my atm pin starts with 48",
+        "use 4821 as the gate pin",
+        "PIN=4821",
+        "the PIN for my savings account at HDFC is 4321",
+        "the pin on my phone is 4321",
+        "PIN HDFC 4321",
+        "4321 = HDFC pin",
+        "my laptop pin equals 4321",
+        "the pin for the locker at my gym is four three two one",
+        "pin 4821 to the taskbar",
+        "pin 4 8 2 1 to the taskbar",
+        "pin for the door, 4821, is on the taskbar",
+        "pin chrome to the taskbar, and my pin is on the fridge",
+        "pin my password hunter to the taskbar",
+        "pin sk-abcdefgh to the taskbar",
+        "pin token abcdef to my desktop",
+        "my pincode is 560001",
+        "pin number 48 to the taskbar",
+        "pincode 4821",
+        "PIN4821",
+        "pin_4821",
+        "my bank pin is four three two one to start",
+        "door pin is four three two one on top",
+        "pin four three two one to the taskbar",
+    ],
+)
+def test_inv9_a_pin_is_still_not_kept(fact: str) -> None:
+    assert secret(fact)
+
+
+@pytest.mark.parametrize("words", ["remember my lunch is at 1", "forget my sister", "forget everything"])
+async def test_changing_memory_leaves_a_paused_task_to_be_continued(memory: Memory, words: str) -> None:
+    async def send(body: p.messages.Body) -> None:
+        pass
+
+    await tell(memory, "remember my sister is Asha")
+    session = Session(Model(), send, memory=memory)
+    await session.handle(p.TextInput(text="fill in the lunch form"))
+    await session.handle(p.UserInterrupt(kind="mouse", state="paused"))
+    await session.handle(p.TextInput(text=words))
+    await session.handle(p.TextInput(text="continue"))
+    assert session.task == "fill in the lunch form"
+
+
+@pytest.mark.parametrize("words", ["remember to email Bob", "forget this wifi network"])
+async def test_words_that_are_a_task_still_become_the_task(memory: Memory, words: str) -> None:
+    async def send(body: p.messages.Body) -> None:
+        pass
+
+    session = Session(Model(), send, memory=memory)
+    await session.handle(p.TextInput(text=words))
+    assert session.task == words
+
+
+def test_inv9_a_secret_kept_earlier_is_not_read_but_stays_until_all_is_forgotten(tmp_path: Path) -> None:
+    path = tmp_path / "memory.md"
+    path.write_text("- my pincode is 560001\n- my sister is Asha\n", encoding="utf-8")
+    store = Memory(path)
+    assert store.facts() == ["my sister is Asha"]
+    store.command("remember my projects are on D", spoken=False)
+    assert "560001" in path.read_text(encoding="utf-8")
+    store.command("forget everything", spoken=False)
+    assert "560001" not in path.read_text(encoding="utf-8")
+
+
+def test_inv9_forgetting_a_held_back_line_stays_on_this_pc(tmp_path: Path) -> None:
+    path = tmp_path / "memory.md"
+    path.write_text("- my pincode is 560001\n- my sister is Asha\n", encoding="utf-8")
+    store = Memory(path)
+    assert store.edits("forget my pincode is 560001")
+    assert "1 more" in str(store.command("what do you remember", spoken=False))
+    said = str(store.command("forget my pincode is 560001", spoken=False))
+    assert "560001" not in said and "560001" not in path.read_text(encoding="utf-8")

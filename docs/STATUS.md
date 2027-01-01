@@ -76,3 +76,14 @@ Tested by unit tests and review only. **None of this has been tried live in the 
   during a drag drops the item where the pointer is (cancelling would need input after the pause, INV-2);
   running a saved routine can ask about an address that typing the same words would not (the host trusts
   only what was typed).
+
+## 2026-12-30: overnight additions
+
+Unit tests only. **None of this has been tried live in the running app.**
+
+- "Undo" or "undo that" (exact) puts back the last file Updraft replaced, always after a Confirm card that names
+  it. The host alone reads the undo index; the version there now is saved first, so undo again switches back.
+- "Find my resume", "open the invoice from last week": a `find_files` tool over Desktop, Documents, Downloads and
+  Pictures, names and dates only, 10 s limit, no card. Results count as outside text, so opening one asks.
+- "Am I connected", "why is my internet slow": `system_info` topic `network`. The script was run once by hand on
+  this PC; not tried through the app.

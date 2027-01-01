@@ -84,7 +84,7 @@ def test_a_cancelled_card_lets_what_is_typed_next_add_to_the_task() -> None:
     interrupted: list[str] = []
     host = SimpleNamespace(
         audit=SimpleNamespace(write=lambda *a, **k: None),
-        pending={"c": None}, running=True, card=1, paused_at=-9.0,
+        pending={"c": None}, running=True, card=1, paused_at=-9.0, undo=None,
         receipts=SimpleNamespace(settle=lambda *a: None),
         link=SimpleNamespace(send=lambda _: None),
         interrupt=lambda kind, text: interrupted.append(kind),
