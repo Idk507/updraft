@@ -64,6 +64,7 @@ _SECRET_VALUE = re.compile(
 # A file name that seems to carry a secret, not merely to be about one: "passwords.xlsx" is a name to show,
 # "password hunter2.txt" is not.
 _SECRET_IN_NAME = re.compile(
+    r"(?<![a-z])(?:pin|otp|cvv)(?:[\s_-]*code)?[\s_=:#.-]*\d{3,}|"
     r"(?:pass(?:word|code|phrase)|passwd|pwd|(?<![a-z])(?:pin|otp|cvv))(?:code)?"
     r"(?:[\s_=:#-]+(?:is[\s_=:-]+)?)(?=\S*\d)\S+|(?<!\d)(?:\d[ -]?){15}\d(?!\d)|"
     r"pass(?:word|code|phrase)[\s_]*(?:[=:]|is[\s_])[\s_]*\S+",
@@ -430,7 +431,7 @@ class ToolRunner:
             return f"{_size(size)} folder" if by_size else "folder"
 
         lines = [
-            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {name}"
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  {kind(is_dir, size)}  {_shown(name)}"
             for when, name, is_dir, size in rows[:MAX_LISTED]
         ]
         rest = "smaller" if by_size else "older"
@@ -509,7 +510,10 @@ class ToolRunner:
             if saved:
                 _swap_in(name, target)
             else:
-                os.replace(name, target)
+                try:
+                    os.rename(name, target)  # on Windows this fails if a file has appeared meanwhile
+                except FileExistsError as exc:
+                    raise Precondition("the file changed just now, so I left it as it is") from exc
             if saved:  # only now: a restore that failed must leave the same undo on offer
                 with contextlib.suppress(OSError):  # the file is restored; the caller sees it is not offered
                     self._note(target, saved)

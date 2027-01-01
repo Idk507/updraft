@@ -69,6 +69,10 @@ def _meant(said: str, found: list[str]) -> str | None:
     return own[0] if len(own) == 1 else None
 
 
+def _shown(fact: str) -> str:
+    return "(a line that looks like a secret)" if secret(fact) else fact
+
+
 class Memory:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -80,27 +84,33 @@ class Memory:
         except FileNotFoundError:
             return []
 
-    def facts(self) -> list[str]:
-        lines = self._lines()
-        found = [line[2:].strip()[:MAX_FACT] for line in lines if line.startswith("- ")]
-        # A line kept under an older, looser rule is left in the file but never read out or sent (INV-9).
-        return [fact for fact in found if fact and not secret(fact)][:MAX_FACTS]
+    def _all(self) -> list[str]:
+        found = [line[2:].strip()[:MAX_FACT] for line in self._lines() if line.startswith("- ")]
+        return [fact for fact in found if fact]
 
-    def _save(self, facts: list[str], *, everything: bool = False) -> None:
+    def facts(self) -> list[str]:
+        # A line kept under an older, looser rule is left in the file but never read out or sent (INV-9).
+        return [fact for fact in self._all() if not secret(fact)][:MAX_FACTS]
+
+    def _save(
+        self, facts: list[str], *, everything: bool = False, forgotten: list[str] | None = None
+    ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         new = self.path.with_suffix(".tmp")
-        notes = [  # the user's own, kept, and what ``facts`` holds back unless everything is forgotten
+        gone = set(forgotten or ())
+        notes = [  # the user's own, kept, and what ``facts`` holds back unless it is forgotten
             line
             for line in self._lines()
-            if not line.startswith("- ") or (not everything and secret(line[2:].strip()))
+            if not line.startswith("- ")
+            or (not everything and secret(line[2:].strip()) and line[2:].strip()[:MAX_FACT] not in gone)
         ]
-        lines = [*notes, *(f"- {fact}" for fact in facts)]
+        lines = [*notes, *(f"- {fact}" for fact in facts if not secret(fact))]
         new.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         os.replace(new, self.path)
 
     def edits(self, text: str) -> bool:
         """``text`` is about what is remembered, so it is not a task."""
-        return is_memory_edit(text, self.facts)
+        return is_memory_edit(text, self._all)  # a held-back line can still be forgotten, here
 
     def relevant(self, task: str) -> list[str]:
         """The facts sharing a word with the task, best first. Nothing else is sent to the model."""
@@ -126,9 +136,13 @@ class Memory:
         remember, forget = _REMEMBER.fullmatch(said), _FORGET.fullmatch(said.rstrip(".!"))
         if word in ASKS:
             facts = self.facts()
+            held = len(self._all()) - len(facts)
+            note = f"\n({held} more look like secrets, so I do not read them out.)" if held else ""
+            if not facts and held:
+                return note.strip()
             if not facts:
                 return "I don't remember anything yet. Type: remember my projects are in D:\\Work"
-            return "I remember:\n" + "\n".join(f"- {fact}" for fact in facts)
+            return "I remember:\n" + "\n".join(f"- {fact}" for fact in facts) + note
         if not (remember or forget or word in ALL):
             return None
         if remember and word.startswith(("remember to ", "please remember to ")):
@@ -141,7 +155,7 @@ class Memory:
         if remember:
             return self._add(" ".join(remember.group(1).split()))
         assert forget is not None
-        facts = self.facts()
+        facts = self._all()
         wanted = _words(forget.group(1))
         found = [fact for fact in facts if wanted and wanted <= _words(fact)]
         if not found:
@@ -149,14 +163,14 @@ class Memory:
         if len(found) > 1:
             meant = _meant(forget.group(1), found)
             if meant is None:
-                listed = "\n".join(f"- {fact}" for fact in found)
+                listed = "\n".join(f"- {_shown(fact)}" for fact in found)
                 return (
                     f"More than one thing matches, so I forgot nothing:\n{listed}\n"
-                    "Say which one, for example: forget " + found[0]
+                    "Say which one, for example: forget " + _shown(found[0])
                 )
             found = [meant]
-        self._save([fact for fact in facts if fact not in found])
-        return "Forgotten:\n" + "\n".join(f"- {fact}" for fact in found)
+        self._save([fact for fact in facts if fact not in found], forgotten=found)
+        return "Forgotten:\n" + "\n".join(f"- {_shown(fact)}" for fact in found)
 
     def _add(self, fact: str) -> str:
         if secret(fact):

@@ -299,3 +299,21 @@ def test_an_index_that_cannot_be_read_is_not_taken_for_empty(tmp_path: Path) -> 
     (runner.undo_folder() / "index.jsonl").mkdir(parents=True)
     with pytest.raises(OSError):
         runner.last_change()
+
+
+def test_inv5_a_file_that_appears_during_the_restore_is_left_alone(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    change = runner.last_change()
+    assert change is not None
+    target.unlink()
+    calls = []
+
+    def appear() -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            target.write_text("typed by the user")
+
+    runner.check_running = appear
+    with pytest.raises(Precondition):
+        runner.restore(change)
+    assert target.read_text() == "typed by the user"

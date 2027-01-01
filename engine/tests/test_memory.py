@@ -312,3 +312,13 @@ def test_inv9_a_secret_kept_earlier_is_not_read_but_stays_until_all_is_forgotten
     assert "560001" in path.read_text(encoding="utf-8")
     store.command("forget everything", spoken=False)
     assert "560001" not in path.read_text(encoding="utf-8")
+
+
+def test_inv9_forgetting_a_held_back_line_stays_on_this_pc(tmp_path: Path) -> None:
+    path = tmp_path / "memory.md"
+    path.write_text("- my pincode is 560001\n- my sister is Asha\n", encoding="utf-8")
+    store = Memory(path)
+    assert store.edits("forget my pincode is 560001")
+    assert "1 more" in str(store.command("what do you remember", spoken=False))
+    said = str(store.command("forget my pincode is 560001", spoken=False))
+    assert "560001" not in said and "560001" not in path.read_text(encoding="utf-8")

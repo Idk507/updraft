@@ -148,3 +148,13 @@ def test_a_company_onedrive_under_the_plain_name_is_left_alone(
     put(tmp_path / "home", "OneDrive/Documents/plan.txt")
     monkeypatch.setenv("OneDriveCommercial", str((tmp_path / "home" / "OneDrive").resolve()))
     assert "plan.txt" not in run(tmp_path, name="plan")
+
+
+@pytest.mark.safety
+def test_inv9_a_listing_hides_the_same_names(tmp_path: Path) -> None:
+    put(tmp_path / "home", "Documents/wifi password hunter2.txt")
+    put(tmp_path / "home", "Documents/pin1234.txt")
+    runner = ToolRunner(tmp_path / "work", lambda: None, home=tmp_path / "home")
+    args = {"path": str(tmp_path / "home" / "Documents")}
+    said = runner.run(p.Command(cid="c1", kind="list_folder", args=args, verdict="allow"), approved=True)
+    assert "hunter2" not in said and "1234" not in said
