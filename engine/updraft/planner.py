@@ -183,7 +183,7 @@ def render(
         if e.focused:
             parts.append("focused")
         lines.append(" ".join(parts))
-    screen = "\n".join(lines).replace("</screen", "< /screen")
+    screen = "\n".join(lines).replace("<", "\\u003c")  # a name must not form a tag (INV-7)
     if not snapshot.window.hwnd:
         screen = "(no app is open for clicking; use the tools)"
     done = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(history)) or "nothing yet"
@@ -217,11 +217,20 @@ def render(
             for w in snapshot.windows
         ).replace("<", "\\u003c")
         done += f"\n\nOther open windows:\n<windows>\n{listed}\n</windows>"
+    title = json.dumps(snapshot.window.title).replace("<", "\\u003c")  # a web page chooses it (INV-7)
     user = (
         f"Today is {date.today():%A, %Y-%m-%d}.\n\n<task>{task}</task>\n\nAlready done:\n{done}\n\n"
-        f"<screen window={json.dumps(snapshot.window.title)}>\n{screen}\n</screen>\n\nNext action:"
+        f"<screen window={title}>\n{screen}\n</screen>\n\nNext action:"
     )
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+
+
+def _written(value: object) -> str:
+    """Text to type or write. A model may give a number or an object where a string was asked for: that is
+    written as JSON, not as Python would print it."""
+    if value is None or isinstance(value, str):
+        return value or ""
+    return json.dumps(value, ensure_ascii=False, indent=2)
 
 
 def _answer_object(answer: str) -> dict[str, Any]:
@@ -274,7 +283,7 @@ def _step(data: dict[str, Any], cid: str) -> Step:
         raise PlanError(f"the model proposed an unknown action {kind!r}")
     args: dict[str, Any] = {}
     if kind == "type":
-        args = {"text": str(data.get("text") or ""), "clear": bool(data.get("clear"))}
+        args = {"text": _written(data.get("text")), "clear": data.get("clear") is True}
     elif kind == "press":
         args = {"keys": str(data.get("keys") or "").lower()}
     elif kind == "drag":
@@ -287,7 +296,7 @@ def _step(data: dict[str, Any], cid: str) -> Step:
     elif kind == "shell":
         args = {"command": str(data.get("command") or "")}
     elif kind == "write_file":
-        args = {"path": str(data.get("path") or ""), "content": str(data.get("content") or "")}
+        args = {"path": str(data.get("path") or ""), "content": _written(data.get("content"))}
     elif kind == "make_folder":
         args = {"path": str(data.get("path") or "")}
     elif kind == "open_app":

@@ -226,3 +226,9 @@ def test_inv7_a_question_while_paused_keeps_the_paused_task(tmp_path: Path, endi
         host.interrupt("mouse" if ending == "paused" else "stop_button", "x")
     assert host.task == "type my note" and host.tainted and host.paged and host.receipts is receipts
     assert host.readout.private == ["swordfish"]
+
+
+def test_inv9_private_text_is_hidden_when_the_answer_puts_it_on_one_line() -> None:
+    private = "Dear Ann,\nI am seeing a doctor on Monday"
+    said = speakable("I typed: Dear Ann, I am seeing a doctor on Monday", [private])
+    assert "doctor" not in said

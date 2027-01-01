@@ -229,6 +229,10 @@ class Unsure:
         if event == "dispatch" and "fingerprint" in record:  # not there for a step safe to repeat
             mark, description = str(record["fingerprint"]), str(record.get("description"))
             self.resolve(mark)
+            # One worker sends commands, so an earlier send of the same step with no result by now was cut
+            # off by a crash, and this one replaces it.
+            for old in [k for k, (m, _) in waiting.items() if m == mark]:
+                del waiting[old]
             waiting[key] = (mark, description)
         elif event == "command" and key in waiting:
             mark, description = waiting.pop(key)
