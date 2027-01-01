@@ -154,7 +154,7 @@ MAX_COMMAND_LINES = 12
 # Characters that make a command look different from what it is: controls, bidi overrides, zero-width marks,
 # Unicode line separators, and a bare carriage return.
 HIDING_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
-SYSTEM_TOPICS = frozenset({"performance", "storage"})
+SYSTEM_TOPICS = frozenset({"performance", "storage", "network"})
 # What a moved or created file may be called when it is not plain text: documents and media, never code.
 DOCUMENT_SUFFIXES = (
     ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".rtf",

@@ -27,7 +27,10 @@ Tools. Prefer these whenever they can do the job:
   the heaviest programs. Read-only, no permission needed. Use it instead of a shell command.
 - {"kind":"system_info","topic":"storage"}  why the disk is full: free space and the biggest folders in the
   user's profile. It cannot look inside a folder you name; for the files in one folder use shell.
-  Read-only, no permission needed. After either report, answer with done, in plain words, with the numbers.
+  Read-only, no permission needed.
+- {"kind":"system_info","topic":"network"}  am I connected, why is the internet slow: the connection, Wi-Fi
+  signal, VPN, and how fast the router, the internet and name lookup answer. Read-only, no permission needed.
+  After any of these reports, answer with done, in plain words, with the numbers.
 - {"kind":"list_folder","path":"~/Downloads","match":".pdf"}  the newest 60 files and folders in one folder,
   with sizes and dates. Your work folder is ".": files the user names without a folder are there.
   "match" is optional: only names containing it. Use it to find a file the user means.

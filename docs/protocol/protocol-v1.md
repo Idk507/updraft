@@ -145,3 +145,7 @@ Desktop, Documents, Downloads and Pictures whose name has every word of `name`; 
 `document`, `pdf`, `spreadsheet`, `presentation`, `image`, `video`, `audio`, `archive`, `folder`; `days` is 0 (any
 age) or how far back. Names, sizes and dates only; links are not followed. Verdict `allow` (R0), or `confirm` once
 the task is tainted. Its `action.result.output` is outside text and marks the task (INV-7).
+
+`system_info.topic` also takes `network` (2026-12-30): a fixed script reporting the connection type and link speed,
+Wi-Fi signal and band, whether a VPN is up, and the time to reach the router, 1.1.1.1 and name lookup. No Wi-Fi name
+or key, hardware address or IP address.
