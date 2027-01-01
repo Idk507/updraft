@@ -238,7 +238,7 @@ def test_inv9_card_numbers_are_still_not_kept(fact: str) -> None:
     ["pin chrome to the taskbar", "pin this window on top", "I pin my favourite folder to quick access"],
 )
 def test_pinning_something_is_not_a_secret(fact: str) -> None:
-    assert not SECRET.search(fact)
+    assert not secret(fact)
 
 
 @pytest.mark.parametrize(
@@ -252,10 +252,20 @@ def test_pinning_something_is_not_a_secret(fact: str) -> None:
         "my atm pin starts with 48",
         "use 4821 as the gate pin",
         "PIN=4821",
+        "the PIN for my savings account at HDFC is 4321",
+        "the pin on my phone is 4321",
+        "PIN HDFC 4321",
+        "4321 = HDFC pin",
+        "my laptop pin equals 4321",
+        "the pin for the locker at my gym is four three two one",
+        "pin 4821 to the taskbar",
+        "pin 4 8 2 1 to the taskbar",
+        "pin for the door, 4821, is on the taskbar",
+        "pin chrome to the taskbar, and my pin is on the fridge",
     ],
 )
 def test_inv9_a_pin_is_still_not_kept(fact: str) -> None:
-    assert SECRET.search(fact)
+    assert secret(fact)
 
 
 @pytest.mark.parametrize("words", ["remember my lunch is at 1", "forget my sister", "forget everything"])

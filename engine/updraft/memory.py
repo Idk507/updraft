@@ -26,12 +26,15 @@ SECRET = re.compile(
     r"passw|passcode|\botp\b|\bcvv\b|api.?key|secret(?!ar(?:y|ies|iat))|token|private key"
     r"|\bssn\b|aadhaar"
     r"|passphrase|\bpwd\b|credential|\blogin is\b|recovery (?:phrase|code)|AIza|github_pat_|xox[bp]-|\beyJ"
-    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA"
-    # "pin" is also something done to the taskbar: only with a number, or said as one that is kept
-    r"|\bpins?\b(?:\s+(?:for|of|to)(?:\s+\w+){1,3}?)?\s*(?:is|was|are|[:=#,-])?\s*\d{3,}"
-    r"|\d{3,}\s+(?:is|as)\s+(?:(?:my|the|a|our)\s+)?(?:\w+\s+)?pin\b"
-    r"|\bpin\s*(?:is\b|was\b|[:=]|code\b|number\b|no\b)"
-    r"|\b(?:atm|upi|card|debit|credit|bank|phone|sim|security|door|gate)\s+pin\b|\bmy\s+pin\b",
+    r"|nvapi-|\bsk-|\bgh[pousr]_|\bAKIA",
+    re.IGNORECASE,
+)
+# "pin" is also something done to the taskbar. Only that wording is let through, and never beside a number:
+# any other mention of a PIN is treated as one being told.
+_PIN = re.compile(r"\bpins?\b", re.IGNORECASE)
+_PINNING = re.compile(
+    r"\bpins?\s+(?:[\w.'+-]+\s+){1,5}?"
+    r"(?:to\s+(?:(?:the|my)\s+)?(?:taskbar|start|quick access|desktop)|on top)\b",
     re.IGNORECASE,
 )
 _LONG_NUMBER = re.compile(r"(?:\d[ -]?){9,}")  # a card, account, phone or identity number
@@ -46,7 +49,8 @@ _DATE = re.compile(
 def secret(text: str) -> bool:
     """``text`` looks like a password, a key or a long number: it is not kept (INV-9)."""
     numbers = _DATE.sub("(date)", _TIME.sub("(time)", text))
-    return SECRET.search(text) is not None or _LONG_NUMBER.search(numbers) is not None
+    rest = text if len(re.findall(r"\d", text)) >= 3 else _PINNING.sub(" ", text)
+    return any(p.search(rest) for p in (SECRET, _PIN)) or _LONG_NUMBER.search(numbers) is not None
 
 
 def _meant(said: str, found: list[str]) -> str | None:
