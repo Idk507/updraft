@@ -78,7 +78,7 @@ def test_inv5_a_restore_that_fails_leaves_the_same_undo_on_offer(
         raise PermissionError("in use")
 
     with monkeypatch.context() as patch:
-        patch.setattr("os.replace", locked)
+        patch.setattr("updraft_host.tools._swap_in", locked)
         with pytest.raises(PermissionError):
             runner.restore(change)
     assert runner.last_change() == change
@@ -266,3 +266,36 @@ def test_watch_only_undo_touches_nothing(made: UndoHost, tmp_path: Path) -> None
     made.drive = False
     made.on_task("undo")
     assert not made.cards and (tmp_path / "work" / "notes.txt").read_text() == "second"
+
+
+def test_inv5_a_file_edited_during_the_restore_is_left_alone(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    change = runner.last_change()
+    assert change is not None
+    calls = []
+
+    def edit_meanwhile() -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            target.write_text("typed by the user")
+
+    runner.check_running = edit_meanwhile
+    with pytest.raises(Precondition):
+        runner.restore(change)
+    assert target.read_text() == "typed by the user"
+
+
+def test_a_restored_file_stays_hidden(tmp_path: Path) -> None:
+    runner, target = changed(tmp_path)
+    subprocess.run(["attrib", "+h", str(target)], check=True)  # noqa: S603, S607 - fixed argv
+    change = runner.last_change()
+    assert change is not None
+    runner.restore(change)
+    assert target.read_text() == "first" and target.stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+
+
+def test_an_index_that_cannot_be_read_is_not_taken_for_empty(tmp_path: Path) -> None:
+    runner = runner_in(tmp_path)
+    (runner.undo_folder() / "index.jsonl").mkdir(parents=True)
+    with pytest.raises(OSError):
+        runner.last_change()

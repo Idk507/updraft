@@ -23,10 +23,11 @@ class Change:
 
 
 def latest(folder: Path) -> Change | None:
-    """The newest entry of the index, or None. A line cut off by a crash is skipped."""
+    """The newest entry of the index, or None. A line cut off by a crash is skipped. An index that is there
+    but cannot be read raises ``OSError``: that is not "nothing to undo"."""
     try:
         lines = (folder / "index.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return None
     for line in reversed(lines):
         try:
@@ -37,6 +38,21 @@ def latest(folder: Path) -> Change | None:
         if isinstance(original, str) and isinstance(copy, str):
             return Change(Path(original), Path(copy), _when(record.get("time")))
     return None
+
+
+def compact(folder: Path) -> None:
+    """Drop the entries whose copy has been pruned."""
+    index, new = folder / "index.jsonl", folder / "index.tmp"
+    kept = []
+    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            copy = Path(json.loads(line)["copy"])
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if (folder / copy.name).is_file():
+            kept.append(f"{line}\n")
+    new.write_text("".join(kept), encoding="utf-8")
+    os.replace(new, index)
 
 
 def _when(stamp: object) -> str:

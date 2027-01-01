@@ -10,7 +10,7 @@ import datetime
 import json
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from updraft_protocol.questions import FIND as _FIND
@@ -59,7 +59,13 @@ class History:
 
     def entries(self) -> list[Entry]:
         """Oldest first. A line that cannot be read is skipped."""
-        return [entry for entry in map(_parse, self._lines()) if entry is not None]
+        found = [entry for entry in map(_parse, self._lines()) if entry is not None]
+        # An entry kept under an older, looser rule is not shown (INV-9).
+        return [
+            replace(entry, result="") if secret(entry.result) else entry
+            for entry in found
+            if not secret(entry.task)
+        ]
 
     def add(self, task: str, *, ok: bool, result: str) -> None:
         """Never raises: a task must not fail because it could not be written down."""

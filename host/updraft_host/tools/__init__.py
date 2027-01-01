@@ -9,6 +9,7 @@ is killed (INV-2, INV-3).
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import re
@@ -60,6 +61,26 @@ _SECRET_VALUE = re.compile(
     r"nvapi-[\w-]{8,}|\bsk-[\w-]{16,}|\bgh[opusr]_\w{16,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|"
     r"\bxox[bp]-[\w-]{10,}|\bAIza[\w-]{30,}|\bAKIA[A-Z0-9]{12,}"
 )
+# A file name that seems to carry a secret, not merely to be about one: "passwords.xlsx" is a name to show,
+# "password hunter2.txt" is not.
+_SECRET_IN_NAME = re.compile(
+    r"(?:pass(?:word|code|phrase)|passwd|pwd|(?<![a-z])(?:pin|otp|cvv))(?:code)?"
+    r"(?:[\s_=:#-]+(?:is[\s_=:-]+)?)(?=\S*\d)\S+|(?<!\d)(?:\d[ -]?){15}\d(?!\d)|"
+    r"pass(?:word|code|phrase)[\s_]*(?:[=:]|is[\s_])[\s_]*\S+",
+    re.IGNORECASE,
+)
+
+
+def _shown(path: str) -> str:
+    """``path`` as it may be sent to the model: a part that seems to carry a secret is left out (INV-9)."""
+    parts = path.split("/")
+    for i, part in enumerate(parts):
+        stem, suffix = os.path.splitext(part)
+        if _SECRET_IN_NAME.search(stem) or redact(part) != part:
+            parts[i] = f"<name hidden, it may hold a secret>{suffix}"
+    return "/".join(parts)
+
+
 # The apps _open hands a file or folder to. Any other is only started.
 TAKES_A_PATH = frozenset({"explorer", "vscode", "notepad", "paint", "chrome"})
 
@@ -78,6 +99,19 @@ def clean_env(env: Mapping[str, str]) -> dict[str, str]:
         and not _PACKAGER_NAME.search(name)
         and (name.upper().endswith("PROXY") or not _URL_LOGIN.search(value))  # a proxy needs its login
     }
+
+
+def _swap_in(new: str, target: Path) -> None:
+    """``os.replace`` that keeps the old file's attributes and permissions.
+    https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew"""
+    if os.name != "nt":
+        os.replace(new, target)
+        return
+    replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    replace.argtypes = [ctypes.c_wchar_p] * 3 + [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    replace.restype = ctypes.c_int
+    if not replace(str(target), new, None, 0, None, None):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _shorten(text: str) -> str:
@@ -243,6 +277,7 @@ class ToolRunner:
         places += [
             home / "OneDrive" / name for name in names
         ]  # not "OneDrive - <company>": that syncs to an employer
+        places = [place for place in places if not folders.is_company(place)]
         places += [place for place in self.places().values() if folders.is_private(place, home)]
         return [self.workspace.resolve(), *places]
 
@@ -353,10 +388,11 @@ class ToolRunner:
         real = [places[n] for n in names]
         looked = [place for place in real if folders.is_private(place, home)]
         looked += [home / n for n in names] + [home / "OneDrive" / n for n in names]
+        looked = [place for place in looked if not folders.is_company(place)]
         found, total, complete = find.search(looked, name, kind, days, self.check_running)
         lines = [
             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(f.modified))}  "
-            f"{'folder' if f.folder else _size(f.size)}  {folders.short(f.path, places)}"
+            f"{'folder' if f.folder else _size(f.size)}  {_shown(folders.short(f.path, places))}"
             for f in found
         ]
         if not lines:
@@ -364,7 +400,7 @@ class ToolRunner:
         if total > len(found):
             lines.append(f"... and {total - len(found)} older ones")
         if not complete:
-            lines.append("(not everything was searched: it took too long)")
+            lines.append("(not everything was searched: it took too long, or a folder could not be read)")
         if any(part.lower().startswith("onedrive - ") for place in real for part in place.parts):
             lines.append("(folders that sync to a company were not searched)")
         return "\n".join(lines)
@@ -468,7 +504,12 @@ class ToolRunner:
             with os.fdopen(descriptor, "wb") as file:
                 file.write(data)
             self.check_running()  # Stop may have come in the meantime (INV-2)
-            os.replace(name, target)
+            if saved and target.read_bytes() != saved.read_bytes():
+                raise Precondition("the file changed just now, so I left it as it is")
+            if saved:
+                _swap_in(name, target)
+            else:
+                os.replace(name, target)
             if saved:  # only now: a restore that failed must leave the same undo on offer
                 with contextlib.suppress(OSError):  # the file is restored; the caller sees it is not offered
                     self._note(target, saved)
@@ -492,10 +533,15 @@ class ToolRunner:
                 continue
         else:
             raise Precondition("I could not save the old version first, so I did not replace the file")
+        pruned = False
         for old in folder.glob("*-*-*"):
             with contextlib.suppress(OSError):
                 if old.is_file() and time.time() - old.stat().st_mtime > 30 * 86400:
                     old.unlink()
+                    pruned = True
+        if pruned:
+            with contextlib.suppress(OSError):  # tidying only: the index may stay long
+                undo.compact(folder)
         return copy
 
     def _note(self, target: Path, copy: Path) -> None:

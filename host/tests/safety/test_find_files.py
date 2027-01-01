@@ -126,3 +126,25 @@ def test_the_models_type_becomes_the_file_kind() -> None:
     answer = '{"kind":"find_files","name":"invoice","type":"PDF","days":7,"say":"Looking"}'
     step = planner.parse(answer, "c1")
     assert step.command.args == {"name": "invoice", "kind": "pdf", "days": 7}
+
+
+@pytest.mark.safety
+def test_inv9_a_name_that_carries_a_secret_is_not_sent(tmp_path: Path) -> None:
+    put(tmp_path / "home", "Documents/wifi password hunter2.txt")
+    put(tmp_path / "home", "Documents/passwords.txt")
+    said = run(tmp_path, name="password")
+    assert "hunter2" not in said and "<name hidden" in said and "passwords.txt" in said
+
+
+@pytest.mark.safety
+def test_inv4_a_search_nobody_asked_for_asks_first() -> None:
+    command = p.Command(cid="c1", kind="find_files", args={"name": "", "kind": "image"})
+    assert rules.review(command, SNAP, "add 2 and 3 in calculator").command.verdict == "confirm"
+
+
+def test_a_company_onedrive_under_the_plain_name_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(tmp_path / "home", "OneDrive/Documents/plan.txt")
+    monkeypatch.setenv("OneDriveCommercial", str((tmp_path / "home" / "OneDrive").resolve()))
+    assert "plan.txt" not in run(tmp_path, name="plan")

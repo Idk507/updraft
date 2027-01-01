@@ -83,12 +83,17 @@ class Memory:
     def facts(self) -> list[str]:
         lines = self._lines()
         found = [line[2:].strip()[:MAX_FACT] for line in lines if line.startswith("- ")]
-        return [fact for fact in found if fact][:MAX_FACTS]
+        # A line kept under an older, looser rule is left in the file but never read out or sent (INV-9).
+        return [fact for fact in found if fact and not secret(fact)][:MAX_FACTS]
 
-    def _save(self, facts: list[str]) -> None:
+    def _save(self, facts: list[str], *, everything: bool = False) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         new = self.path.with_suffix(".tmp")
-        notes = [line for line in self._lines() if not line.startswith("- ")]  # the user's own, kept
+        notes = [  # the user's own, kept, and what ``facts`` holds back unless everything is forgotten
+            line
+            for line in self._lines()
+            if not line.startswith("- ") or (not everything and secret(line[2:].strip()))
+        ]
         lines = [*notes, *(f"- {fact}" for fact in facts)]
         new.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         os.replace(new, self.path)
@@ -131,7 +136,7 @@ class Memory:
         if spoken:
             return "I only change what I remember when you type it."
         if word in ALL:
-            self._save([])
+            self._save([], everything=True)
             return "Done. I forgot everything you asked me to remember."
         if remember:
             return self._add(" ".join(remember.group(1).split()))

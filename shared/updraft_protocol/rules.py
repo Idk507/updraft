@@ -173,6 +173,12 @@ FILE_KINDS: dict[str, tuple[str, ...]] = {
     "folder": (),
 }
 MAX_FIND_DAYS = 3650
+# The user's typed words ask for a file, so looking for one needs no card.
+_ASKS_FOR_A_FILE = re.compile(
+    r"\b(find|search|look\w*|locate|where|open|show|list|which|latest|newest|recent\w*|attach|files?|folders?|"
+    r"documents?|pdfs?|spreadsheets?|presentations?|photos?|pictures?|images?|videos?|downloads?)\b",
+    re.IGNORECASE,
+)
 PLAIN_EDITORS = frozenset({"notepad.exe"})  # Enter and line breaks there are only text
 TERMINAL_LIKE = re.compile(
     r"terminal|xterm|command prompt|powershell|\bconsole\b|\bbash\b|\bshell\b", re.IGNORECASE
@@ -750,6 +756,8 @@ def _review_tool(command: Command, tainted: bool, task: str) -> Review:
                 return _result(command, "deny", "R2", "Updraft's own settings are not something it may read")
             if tainted:
                 return _result(command, "confirm", "R0", read_first)
+            if not _ASKS_FOR_A_FILE.search(task):
+                return _result(command, "confirm", "R0", "you did not ask me to look for a file")
             return _result(command, "allow", "R0", "looking for a name in your own folders")
         case "wait":
             seconds = args.get("seconds")

@@ -119,7 +119,14 @@ class Worker:
         with auto.UIAutomationInitializerInThread():
             uia = LiveUia(auto)
             while (job := self._jobs.get()) is not None:
-                job(uia)
+                try:
+                    job(uia)
+                finally:
+                    self._jobs.task_done()
+
+    @property
+    def busy(self) -> bool:
+        return self._jobs.unfinished_tasks > 0
 
     def submit(self, job: Callable[[LiveUia], None]) -> None:
         self._jobs.put(job)
@@ -419,8 +426,16 @@ class Controller(QObject):
 
     def offer_undo(self) -> None:
         """Show the latest replaced file on a Confirm card. Nothing is restored without that click (INV-5)."""
+        if getattr(self.worker, "busy", False):  # a stopped write may still be noting its copy
+            self.message("The last step is still finishing. Type undo again in a moment.")
+            return
         runner = self.tools()
-        change = runner.last_change()
+        try:
+            change = runner.last_change()
+        except OSError as exc:
+            self.audit.write("undo.refused", "agent", detail=type(exc).__name__)
+            self.message("I cannot read the list of what can be undone, so I changed nothing.")
+            return
         if change is None:
             self.message("There is nothing to undo.")
             return
@@ -467,7 +482,9 @@ class Controller(QObject):
                 status, detail = "error", str(exc)
                 said = f"I did not undo that: {exc}"
             else:
-                latest = runner.last_change()
+                latest = None
+                with contextlib.suppress(OSError):
+                    latest = runner.last_change()
                 if not saved:
                     again = ""
                 elif latest and latest.copy == saved:

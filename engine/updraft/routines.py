@@ -45,6 +45,10 @@ class Routines:
         self.path = path
 
     def all(self) -> dict[str, str]:
+        """As ``_all``, without what an older, looser rule kept: never listed or run (INV-9)."""
+        return {n: w for n, w in self._all().items() if not memory.secret(" ".join(f"{n} {w}".split()))}
+
+    def _all(self) -> dict[str, str]:
         """Name -> words. ``- name: words``; the lines of longer words follow, two spaces in."""
         try:
             lines = self.path.read_text(encoding="utf-8").split("\n")
@@ -83,7 +87,7 @@ class Routines:
             return "I don't keep passwords, keys or long numbers, so I did not save that."
         if len(words) > MAX_WORDS:
             return "That task is too long to save."
-        routines = self.all()
+        routines = self._all()  # held-back ones stay in the file
         kept = {n: w for n, w in routines.items() if _key(n) != _key(name)}
         if len(kept) >= MAX_ROUTINES:
             return f"I can only keep {MAX_ROUTINES} routines. Forget one first."
@@ -116,7 +120,7 @@ class Routines:
                     )
                 return self.save(next(filter(None, save.groups())), last)
             if forget:
-                routines = self.all()
+                routines = self._all()
                 kept = {n: w for n, w in routines.items() if _key(n) != _key(forget.group(1))}
                 if len(kept) == len(routines):
                     return f"You have no routine called {forget.group(1)!r}."

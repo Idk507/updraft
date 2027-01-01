@@ -1,7 +1,8 @@
 """Finding a file by name and date in the user's own Desktop, Documents, Downloads and Pictures.
 
 Read-only, names and dates only: no file is opened. Links and junctions are never followed, so the search
-cannot leave those folders, and it stops after a time budget. What it returns is text other people may have
+cannot leave those folders, and it stops after a time budget. The time is checked between entries, so one
+slow answer from a disk can still run past it. What it returns is text other people may have
 written, so the caller treats it as outside text (INV-7).
 """
 
@@ -42,7 +43,7 @@ def search(
     check: Callable[[], None],
     budget_s: float = BUDGET_S,
 ) -> tuple[list[Found], int, bool]:
-    """The newest matches, how many there were in all, and whether everything was looked at in time.
+    """The newest matches, how many there were in all, and whether everything was looked at.
 
     ``name``: every word of it has to be in the file's name. ``kind``: a key of ``FILE_KINDS``, or "".
     ``days``: only what changed in this many days, or 0 for any age."""
@@ -59,12 +60,13 @@ def search(
             seen.add(real)
             waiting.append(str(place))
     waiting.reverse()
-    complete = True
+    complete, unread = True, False
     while waiting and complete:
         check()
         try:
             entries = os.scandir(waiting.pop())
         except OSError:
+            unread = True
             continue
         with entries:
             for entry in entries:
@@ -83,6 +85,10 @@ def search(
                     continue
                 if getattr(info, "st_file_attributes", 0) & _HIDDEN:
                     continue
+                key = os.path.normcase(os.path.abspath(entry.path))
+                if key in seen:  # one of the places lies inside another
+                    continue
+                seen.add(key)
                 if is_dir:
                     waiting.append(entry.path)
                 lower = entry.name.lower()
@@ -98,4 +104,4 @@ def search(
                 heapq.heappush(newest, found)
                 if len(newest) > MAX_RESULTS:
                     heapq.heappop(newest)
-    return sorted(newest, reverse=True), total, complete and not waiting
+    return sorted(newest, reverse=True), total, complete and not waiting and not unread

@@ -4,6 +4,7 @@ often leave the old, empty folder behind, so ``~/Desktop`` alone can be a folder
 from __future__ import annotations
 
 import ctypes
+import os
 import re
 import sys
 import uuid
@@ -67,11 +68,20 @@ def real(home: Path) -> dict[str, Path]:
     return {name: _known(folder_id) or plain[name] for name, folder_id in _IDS.items()}
 
 
+def is_company(folder: Path) -> bool:
+    """Inside a work or school OneDrive, whatever its folder is called. Windows names it in this variable."""
+    company = os.environ.get("OneDriveCommercial")
+    if not company:
+        return False
+    return Path(os.path.normcase(folder)).is_relative_to(os.path.normcase(company))
+
+
 def is_private(folder: Path, home: Path) -> bool:
     """On this PC and in the user's own space: not a network share, and not a company's OneDrive or
     SharePoint, where a new file reaches other people."""
     inside = folder.is_relative_to(home) and folder != home
-    return inside and not any(part.lower().startswith("onedrive - ") for part in folder.parts)
+    named = any(part.lower().startswith("onedrive - ") for part in folder.parts)
+    return inside and not named and not is_company(folder)
 
 
 def expand(path: str, places: Mapping[str, Path]) -> str:

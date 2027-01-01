@@ -81,9 +81,12 @@ foreach ($p in $profiles) {
 }
 $vpn = @(Get-NetAdapter | Where-Object {
     $_.Status -eq 'Up' -and $_.InterfaceDescription -match 'VPN|TAP-|WireGuard|Wintun' })
-'VPN adapter active: {0}' -f $(if ($vpn) { 'yes' } else { 'no' })
+$vpn += @(Get-VpnConnection | Where-Object { $_.ConnectionStatus -eq 'Connected' })
+'VPN active: {0}' -f $(if ($vpn) { 'yes' } else { 'none found' })
 $wanted = '^\s*(Signal|Radio type|Band|Channel|Receive rate|Transmit rate)\b'
-netsh wlan show interfaces | Select-String -Pattern $wanted | ForEach-Object { 'Wi-Fi ' + $_.Line.Trim() }
+$wifi = @(netsh wlan show interfaces | Select-String -Pattern $wanted)
+$wifi | ForEach-Object { 'Wi-Fi ' + $_.Line.Trim() }
+if ($wifi.Count -eq 0) { 'Wi-Fi signal details: none read (cable, no permission, or non-English Windows).' }
 function Measure-Ping([string]$label, [string]$target) {
     $ping = New-Object System.Net.NetworkInformation.Ping
     $times = @(1..4 | ForEach-Object {
