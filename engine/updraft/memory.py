@@ -31,9 +31,11 @@ SECRET = re.compile(
 )
 # "pin" is also something done to the taskbar. Only that wording is let through, and never beside a number:
 # any other mention of a PIN is treated as one being told.
-_PIN = re.compile(r"\bpins?\b", re.IGNORECASE)
+_PIN = re.compile(r"\bpins?(?:\b|(?=code|number|no\b|[\d_]))", re.IGNORECASE)
+# "pin" must be where a verb goes, and the words up to the place may not read like a PIN being told.
 _PINNING = re.compile(
-    r"\bpins?\s+(?:[\w.'+-]+\s+){1,5}?"
+    r"(?:^\s*|\b(?:please|i|you|and|then|to)\s+)pins?\s+"
+    r"(?:(?!(?:is|are|was|for|number|no|code|zero|one|two|three|four|five|six|seven|eight|nine)\b)[\w.'+-]+\s+){1,5}?"
     r"(?:to\s+(?:(?:the|my)\s+)?(?:taskbar|start|quick access|desktop)|on top)\b",
     re.IGNORECASE,
 )
@@ -50,7 +52,8 @@ def secret(text: str) -> bool:
     """``text`` looks like a password, a key or a long number: it is not kept (INV-9)."""
     numbers = _DATE.sub("(date)", _TIME.sub("(time)", text))
     rest = text if len(re.findall(r"\d", text)) >= 3 else _PINNING.sub(" ", text)
-    return any(p.search(rest) for p in (SECRET, _PIN)) or _LONG_NUMBER.search(numbers) is not None
+    # Only the PIN check sees the shortened text: nothing else may be cut out before it is looked for.
+    return bool(SECRET.search(text) or _PIN.search(rest)) or _LONG_NUMBER.search(numbers) is not None
 
 
 def _meant(said: str, found: list[str]) -> str | None:

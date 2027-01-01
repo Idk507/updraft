@@ -262,6 +262,17 @@ def test_pinning_something_is_not_a_secret(fact: str) -> None:
         "pin 4 8 2 1 to the taskbar",
         "pin for the door, 4821, is on the taskbar",
         "pin chrome to the taskbar, and my pin is on the fridge",
+        "pin my password hunter to the taskbar",
+        "pin sk-abcdefgh to the taskbar",
+        "pin token abcdef to my desktop",
+        "my pincode is 560001",
+        "pin number 48 to the taskbar",
+        "pincode 4821",
+        "PIN4821",
+        "pin_4821",
+        "my bank pin is four three two one to start",
+        "door pin is four three two one on top",
+        "pin four three two one to the taskbar",
     ],
 )
 def test_inv9_a_pin_is_still_not_kept(fact: str) -> None:
